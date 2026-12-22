@@ -1,0 +1,17 @@
+# systemd user unit. Replace both /path/to placeholders before installing:
+#   WorkingDirectory: your checkout of this repo
+#   ExecStart:        the output of `command -v node`
+[Unit]
+Description=T3 Discode (T3 Code, on Discord)
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/t3-discode
+ExecStart=/path/to/node dist/index.js
+Restart=on-failure
+RestartSec=5
+Environment=NODE_ENV=production
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
