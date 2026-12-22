@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readRemoteFile } from "./remote-files.js";
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -2533,6 +2534,37 @@ export class DiscordT3Bridge {
     return null;
   }
 
+  /**
+   * Loads a media file named by the agent: from disk for the local environment,
+   * over SSH for a linked one with a `REMOTE_FILE_SSH` route.
+   */
+  private async loadMediaFile(
+    binding: ThreadBinding | undefined,
+    filePath: string,
+  ): Promise<AttachmentBuilder | undefined> {
+    const name = path.win32.basename(filePath);
+    try {
+      if (!binding?.environmentId) {
+        const stat = await fs.stat(filePath);
+        if (!stat.isFile() || stat.size === 0 || stat.size > 24 * 1024 * 1024) return undefined;
+        return new AttachmentBuilder(filePath, { name });
+      }
+      const hops =
+        this.config.remoteFileHosts?.get((binding.environmentLabel ?? "").toLowerCase()) ??
+        this.config.remoteFileHosts?.get(binding.environmentId.toLowerCase());
+      if (!hops) return undefined;
+      const data = await readRemoteFile(hops, filePath);
+      return data.length > 0 ? new AttachmentBuilder(data, { name }) : undefined;
+    } catch (err) {
+      this.logger.warn("Could not load media file", {
+        t3ThreadId: binding?.t3ThreadId,
+        file: name,
+        error: err instanceof Error ? err.message.slice(0, 300) : String(err),
+      });
+      return undefined;
+    }
+  }
+
   private async sendChunked(
     channel: {
       send: (options: Record<string, unknown>) => Promise<unknown>;
@@ -2563,29 +2595,36 @@ export class DiscordT3Bridge {
     ]);
     const filesToAttach: string[] = [];
     const seenPaths = new Set<string>();
-    const embedRegex = /!\[[^\]]*\]\((file:\/\/)?(\/[^)\s]+)\)/g;
-    const cleanedText = text.replace(embedRegex, (fullMatch, _filePrefix, rawPath: string) => {
-      const ext = path.extname(rawPath).toLowerCase();
-      if (!mediaExts.has(ext)) return fullMatch;
-      if (!seenPaths.has(rawPath)) {
-        seenPaths.add(rawPath);
-        filesToAttach.push(rawPath);
-      }
-      return "";
-    });
-
-    // Verify files exist and are <= 24 MB (Discord limit)
-    const validFiles: string[] = [];
-    for (const filePath of filesToAttach) {
-      try {
-        const stat = await fs.stat(filePath);
-        if (stat.isFile() && stat.size > 0 && stat.size <= 24 * 1024 * 1024) {
-          validFiles.push(filePath);
-        }
-      } catch {
-        // Ignore missing/unreadable paths
+    // POSIX (`/a/b.png`) or Windows (`C:/a/b.png`, `file:///C:/a/b.png`) paths.
+    const embedRegex = /!\[[^\]]*\]\((?:file:\/\/)?(\/?[A-Za-z]:[\\/][^)\n]+|\/[^)\s]+)\)/g;
+    const toFilePath = (raw: string) => raw.replace(/^\/(?=[A-Za-z]:)/, "");
+    for (const match of text.matchAll(embedRegex)) {
+      const filePath = toFilePath(match[1]!);
+      if (!mediaExts.has(path.extname(filePath).toLowerCase())) continue;
+      if (!seenPaths.has(filePath)) {
+        seenPaths.add(filePath);
+        filesToAttach.push(filePath);
       }
     }
+
+    const channelId = (channel as { id?: string }).id;
+    const binding =
+      channelId && filesToAttach.length > 0 ? this.store.getThreadByDiscordId(channelId) : undefined;
+    const loaded = new Map<string, AttachmentBuilder>();
+    for (const filePath of filesToAttach.slice(0, 10)) {
+      const file = await this.loadMediaFile(binding, filePath);
+      if (file) loaded.set(filePath, file);
+    }
+    const validFiles = [...loaded.values()];
+
+    // Attached embeds leave the text; the rest say so instead of vanishing.
+    const stripEmbeds = (value: string) =>
+      value.replace(embedRegex, (fullMatch, rawPath: string) => {
+        const filePath = toFilePath(rawPath);
+        if (!mediaExts.has(path.extname(filePath).toLowerCase())) return fullMatch;
+        return loaded.has(filePath) ? "" : `\`${path.win32.basename(filePath)}\` (not available)`;
+      });
+    const cleanedText = stripEmbeds(text);
 
     const workedHeader =
       opts?.showSeparator && typeof opts.workedForMs === "number" && opts.workedForMs >= 1000
@@ -2607,21 +2646,21 @@ export class DiscordT3Bridge {
 
     // Discord always renders a message's attachments BELOW its text, so a reply that mixes
     // text and media is split into ordered segments: text message(s), media message, more text.
-    const segments: Array<{ kind: "text"; text: string } | { kind: "media"; files: string[] }> = [];
+    const segments: Array<{ kind: "text"; text: string } | { kind: "media"; files: AttachmentBuilder[] }> = [];
     {
       let cursor = 0;
       for (const match of text.matchAll(embedRegex)) {
-        const rawPath = match[2] ?? "";
+        const filePath = toFilePath(match[1]!);
+        const file = loaded.get(filePath);
         const index = match.index ?? 0;
-        if (!mediaExts.has(path.extname(rawPath).toLowerCase())) continue;
-        if (!validFiles.includes(rawPath)) continue;
-        if (index > cursor) segments.push({ kind: "text", text: text.slice(cursor, index) });
+        if (!file) continue;
+        if (index > cursor) segments.push({ kind: "text", text: stripEmbeds(text.slice(cursor, index)) });
         const prev = segments[segments.length - 1];
-        if (prev?.kind === "media") prev.files.push(rawPath);
-        else segments.push({ kind: "media", files: [rawPath] });
+        if (prev?.kind === "media") prev.files.push(file);
+        else segments.push({ kind: "media", files: [file] });
         cursor = index + match[0].length;
       }
-      if (cursor > 0 && cursor < text.length) segments.push({ kind: "text", text: text.slice(cursor) });
+      if (cursor > 0 && cursor < text.length) segments.push({ kind: "text", text: stripEmbeds(text.slice(cursor)) });
     }
     const hasMediaSegments = segments.some((segment) => segment.kind === "media");
     const hasTextSegments = segments.some(
@@ -3313,17 +3352,11 @@ export class DiscordT3Bridge {
       if (built.length > 0) return { files: built };
     }
 
-    if (!binding.environmentId && item.localImagePaths?.length) {
+    if (item.localImagePaths?.length) {
       const localFiles: AttachmentBuilder[] = [];
       for (const imgPath of item.localImagePaths.slice(0, 4)) {
-        try {
-          const stat = await fs.stat(imgPath);
-          if (stat.isFile() && stat.size > 0 && stat.size <= 24 * 1024 * 1024) {
-            localFiles.push(new AttachmentBuilder(imgPath, { name: path.basename(imgPath) }));
-          }
-        } catch {
-          // ignore missing/unreadable file
-        }
+        const file = await this.loadMediaFile(binding, imgPath);
+        if (file) localFiles.push(file);
       }
       if (localFiles.length > 0) return { files: localFiles };
     }

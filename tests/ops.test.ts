@@ -207,7 +207,7 @@ describe("OPS helpers, thread status prefixes, and mobile action rows", () => {
 
     try {
       await sendChunked.call(
-        {},
+        { loadMediaFile: (DiscordT3Bridge.prototype as unknown as { loadMediaFile: unknown }).loadMediaFile },
         fakeChannel,
         `Here is the preview:\n\n![chart](${imgPath})\n\n<https://example.com/doc>`,
       );
@@ -216,7 +216,7 @@ describe("OPS helpers, thread status prefixes, and mobile action rows", () => {
       expect(sent[0]?.content).toBe("Here is the preview:");
       expect(sent[0]?.files).toBeUndefined();
       expect(sent[0]?.flags).toBeUndefined();
-      expect(sent[1]?.files).toEqual([imgPath]);
+      expect(sent[1]?.files).toMatchObject([{ attachment: imgPath, name: "preview.png" }]);
       expect(sent[1]?.flags).toBe(MessageFlags.SuppressNotifications);
       expect(sent[1]?.content).toBeUndefined();
       expect(sent[2]?.content).toBe("<https://example.com/doc>");

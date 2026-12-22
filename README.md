@@ -77,6 +77,7 @@ Fill in the four `DISCORD_*` values. [`.env.example`](.env.example) describes ev
 | `T3_MCP_URL` | `http://127.0.0.1:3773/mcp` | T3 Code's MCP endpoint |
 | `TIMEZONE` | system time zone | IANA zone for displayed times |
 | `LOCAL_ENV_LABEL` | none | Name for the machine the bot connects to; `Server` is shown as `Local (Server)` |
+| `REMOTE_FILE_SSH` | none | SSH routes for showing media from linked machines, e.g. `laptop=laptop;desktop=gateway>desktop` |
 | `VOICE_TRANSCRIBE_PROVIDER` | `auto` | `auto`, `scribe`, `whisper` or `off` |
 | `VOICE_TRANSCRIBE_LANGUAGE` | detect | Language code such as `eng` or `deu` |
 | `WHISPER_PYTHON` | none | Python for local transcription |

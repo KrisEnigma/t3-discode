@@ -3,6 +3,7 @@ import path from "node:path";
 import dotenv from "dotenv";
 import { z } from "zod";
 import type { LogLevel } from "./logger.js";
+import { parseRemoteFileHosts, type RemoteFileHosts } from "./discord/remote-files.js";
 import { isValidTimeZone, systemTimeZone } from "./time-zone.js";
 
 dotenv.config();
@@ -41,6 +42,7 @@ const BotEnvSchema = BaseEnvSchema.extend({
     (value) => value === undefined || isValidTimeZone(value),
     "TIMEZONE must be a valid IANA time zone (e.g. Europe/Berlin)",
   ),
+  REMOTE_FILE_SSH: OptionalNonEmptyString,
   LOCAL_ENV_LABEL: OptionalNonEmptyString.pipe(z.string().trim().max(40).optional()),
   USAGE_ENABLED: z.preprocess(
     (value) => (typeof value === "string" ? value.trim().toLowerCase() : value),
@@ -94,6 +96,8 @@ export interface BotConfig extends McpConfig {
   whisperPythonPath?: string;
   timeZone: string;
   localEnvLabel?: string;
+  /** SSH routes for reading media that lives on linked environments. */
+  remoteFileHosts?: RemoteFileHosts;
   usageEnabled: boolean;
 }
 
@@ -127,6 +131,7 @@ export function loadMcpConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
 export function loadBotConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
   const parsed = parseEnv(BotEnvSchema, env);
   return {
+    remoteFileHosts: parseRemoteFileHosts(parsed.REMOTE_FILE_SSH),
     discordToken: parsed.DISCORD_TOKEN,
     discordClientId: parsed.DISCORD_CLIENT_ID,
     discordGuildId: parsed.DISCORD_GUILD_ID,
