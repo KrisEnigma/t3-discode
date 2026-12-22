@@ -14,9 +14,9 @@ This is an unofficial project, not affiliated with T3 Code or Discord.
 
 | Start a thread from any project channel | Voice notes and questions on your phone |
 | --- | --- |
-| <img src="docs/images/picker.png" width="560" alt="The new thread picker with model and effort menus and a Launch Thread button"> | <img src="docs/images/phone.png" width="260" alt="A transcribed voice note, and an agent question with Postgres and Redis buttons"> |
+| <img src="docs/images/picker.png" width="420" alt="The new thread picker with model and effort menus and a Launch Thread button"> | <img src="docs/images/question.png" width="420" alt="A transcribed voice note, and an agent question with Postgres and Redis buttons"> |
 
-<sub>Mock-ups with made-up data. The real thing looks very close, inside your own Discord.</sub>
+<sub>Discord's own interface, filled with made-up projects and messages.</sub>
 
 ## Compatibility
 
