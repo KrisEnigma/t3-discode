@@ -603,6 +603,7 @@ export async function renderHtmlToPng(
         "--disable-gpu",
         "--disable-dev-shm-usage",
         "--disable-extensions",
+        "--no-first-run",
         "--hide-scrollbars",
         "--force-dark-mode",
         "--force-device-scale-factor=2",
@@ -611,8 +612,17 @@ export async function renderHtmlToPng(
         `--screenshot=${pngFile}`,
         pathToFileURL(htmlFile).href,
       ];
-      await execFileAsync(chrome, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 });
-      const buf = await fs.readFile(pngFile);
+      // Chrome can exit cleanly without writing the screenshot (slow cold start, or a
+      // profile shared with a running browser), so use a private profile and retry once.
+      let buf: Buffer | undefined;
+      for (let attempt = 1; !buf; attempt++) {
+        const profileArg = `--user-data-dir=${path.join(tmpDir, `profile-${attempt}`)}`;
+        await execFileAsync(chrome, [profileArg, ...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 });
+        buf = await fs.readFile(pngFile).catch((err: unknown) => {
+          if (attempt >= 2) throw err;
+          return undefined;
+        });
+      }
       if (buf.length === 0) {
         throw new Error("Chromium produced an empty PNG screenshot");
       }

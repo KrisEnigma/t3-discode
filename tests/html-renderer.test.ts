@@ -316,5 +316,22 @@ describe("HTML artifact renderer and remote fallback", () => {
     expect(sentPayloads[1]?.content).toContain("📊 **Local-Path-Only Chart**");
     expect(sentPayloads[1]?.content).toContain("Open in T3 Code");
     expect(sentPayloads[1]?.content).toContain("remote HTML file not inline in trace");
-  }, 30_000);
+  }, 60_000);
+});
+
+describe("renderHtmlToPng retry", () => {
+  it("retries once with a fresh profile when Chrome writes no screenshot", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fake-chrome-"));
+    const chromePath = path.join(dir, "chrome");
+    const log = path.join(dir, "calls.log");
+    await fs.writeFile(chromePath, `#!/bin/sh\necho "$1" >> "${log}"\n`, { mode: 0o755 });
+    try {
+      await expect(renderHtmlToPng("<p>hi</p>", { chromePath })).rejects.toThrow(/ENOENT/);
+      const profiles = (await fs.readFile(log, "utf8")).trim().split("\n");
+      expect(profiles).toHaveLength(2);
+      expect(new Set(profiles).size).toBe(2);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
