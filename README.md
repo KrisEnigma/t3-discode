@@ -12,7 +12,7 @@ This is an unofficial project, not affiliated with T3 Code or Discord.
 
 ![A Discord thread where an agent finds and fixes a login bug, with its activity shown live and Done, Model and Queue buttons](docs/images/thread.png)
 
-| Start a thread from any project channel | Voice notes and questions on your phone |
+| Start a thread from any project channel | Send voice notes and answer questions |
 | --- | --- |
 | <img src="docs/images/picker.png" width="420" alt="The new thread picker with model and effort menus and a Launch Thread button"> | <img src="docs/images/question.png" width="420" alt="A transcribed voice note, and an agent question with Postgres and Redis buttons"> |
 
