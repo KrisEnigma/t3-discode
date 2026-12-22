@@ -10,9 +10,13 @@ A self-hosted Discord bot for driving [T3 Code](https://github.com/pingdotgg/t3c
 
 This is an unofficial project, not affiliated with T3 Code or Discord.
 
-![Illustration of a T3 Discode thread: a prompt, live activity, the agent's reply, and Done, Model and Queue buttons](docs/demo.png)
+![A Discord thread where an agent finds and fixes a login bug, with its activity shown live and Done, Model and Queue buttons](docs/images/thread.png)
 
-<sub>Illustration with made-up data, not a screenshot.</sub>
+| Start a thread from any project channel | Voice notes and questions on your phone |
+| --- | --- |
+| <img src="docs/images/picker.png" width="560" alt="The new thread picker with model and effort menus and a Launch Thread button"> | <img src="docs/images/phone.png" width="260" alt="A transcribed voice note, and an agent question with Postgres and Redis buttons"> |
+
+<sub>Mock-ups with made-up data. The real thing looks very close, inside your own Discord.</sub>
 
 ## Compatibility
 
