@@ -10,6 +10,10 @@ A self-hosted Discord bot for driving [T3 Code](https://github.com/pingdotgg/t3c
 
 This is an unofficial project, not affiliated with T3 Code or Discord.
 
+![Illustration of a T3 Discode thread: a prompt, live activity, the agent's reply, and Done, Model and Queue buttons](docs/demo.png)
+
+<sub>Illustration with made-up data, not a screenshot.</sub>
+
 ## Compatibility
 
 T3 Code's MCP tools change between builds, and I run nightlies. The bot has been used with:

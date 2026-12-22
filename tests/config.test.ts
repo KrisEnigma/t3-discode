@@ -36,6 +36,12 @@ describe("generic defaults", () => {
     expect(() => loadBotConfig({ ...required, TIMEZONE: "Mars/Olympus" })).toThrow(/TIMEZONE/);
   });
 
+  it("lists every invalid setting in a readable error", () => {
+    expect(() => loadBotConfig({ ...required, DISCORD_TOKEN: undefined, DISCORD_GUILD_ID: "abc" })).toThrow(
+      /check your \.env file:\n  \(missing\) DISCORD_TOKEN: .*\n  DISCORD_GUILD_ID: /,
+    );
+  });
+
   it("formats reset times in the given zone", () => {
     const now = Date.parse("2026-12-18T00:00:00Z");
     expect(formatResetCountdown("2026-12-18T03:30:00Z", now, "Asia/Tokyo")).toBe("resets in 3h 30m (12:30)");

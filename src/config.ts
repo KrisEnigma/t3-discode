@@ -97,8 +97,18 @@ export interface BotConfig extends McpConfig {
   usageEnabled: boolean;
 }
 
+function parseEnv<T extends z.ZodType>(schema: T, env: NodeJS.ProcessEnv): z.output<T> {
+  const result = schema.safeParse(env);
+  if (result.success) return result.data;
+  const lines = result.error.issues.map((issue) => {
+    const name = issue.path.join(".");
+    return `  ${env[name] ? "" : "(missing) "}${name}: ${issue.message}`;
+  });
+  throw new Error(`Invalid settings, check your .env file:\n${lines.join("\n")}`);
+}
+
 export function loadMcpConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
-  const parsed = BaseEnvSchema.parse(env);
+  const parsed = parseEnv(BaseEnvSchema, env);
   return {
     t3McpUrl: parsed.T3_MCP_URL,
     t3WebUrl: parsed.T3_WEB_URL?.replace(/\/+$/, ""),
@@ -115,7 +125,7 @@ export function loadMcpConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
 }
 
 export function loadBotConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
-  const parsed = BotEnvSchema.parse(env);
+  const parsed = parseEnv(BotEnvSchema, env);
   return {
     discordToken: parsed.DISCORD_TOKEN,
     discordClientId: parsed.DISCORD_CLIENT_ID,
