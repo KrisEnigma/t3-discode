@@ -22,7 +22,7 @@ T3 Code's MCP tools change between builds, and I run nightlies. The bot has been
 
 Stable releases are untested. A newer nightly may break the bot at any time.
 
-It needs Node.js 22 or newer. I run it on Linux; other systems are untested.
+It needs Node.js 22.12 or newer. I run it on Linux; other systems are untested.
 
 ## Features
 

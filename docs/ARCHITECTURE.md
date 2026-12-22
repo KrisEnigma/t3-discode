@@ -37,4 +37,5 @@ The bot connects to one T3 Code server, the *local* environment. Machines linked
 - **Approvals:** permission approvals are announced in Discord but can only be granted in T3 Code. This protects you only in modes that ask for approval.
 - **Credentials:** the Discord token lives in `.env` and the OAuth tokens in `data/mcp-oauth.json` (0600). Values sent with `/secret` are written to 0600 files under `data/secrets/`; the agent is asked to delete them after use, but the bot does not enforce it.
 - **Data sent to Discord:** prompts, replies, tool activity and media are posted to your server and stored by Discord.
+- **HTML renders:** HTML from the agent is opened in a local headless Chrome, with its sandbox off, to make a screenshot. The page can run scripts and reach the network. If Chrome is not installed, no image is made.
 - **`/usage`:** off by default, because it reads credentials belonging to other tools. See the README.
