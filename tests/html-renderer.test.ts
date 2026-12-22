@@ -320,7 +320,7 @@ describe("HTML artifact renderer and remote fallback", () => {
 });
 
 describe("renderHtmlToPng retry", () => {
-  it("retries once with a fresh profile when Chrome writes no screenshot", async () => {
+  it("retries once with a fresh profile when Chrome hangs or writes no screenshot", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fake-chrome-"));
     const chromePath = path.join(dir, "chrome");
     const log = path.join(dir, "calls.log");
@@ -330,6 +330,15 @@ describe("renderHtmlToPng retry", () => {
       const profiles = (await fs.readFile(log, "utf8")).trim().split("\n");
       expect(profiles).toHaveLength(2);
       expect(new Set(profiles).size).toBe(2);
+
+      // Hangs the first time, works the second time.
+      const hangOnce = `#!/bin/sh
+if [ ! -e "${dir}/hung" ]; then touch "${dir}/hung"; exec sleep 30; fi
+for a in "$@"; do case "$a" in --screenshot=*) printf png > "\${a#--screenshot=}";; esac; done
+`;
+      await fs.writeFile(chromePath, hangOnce, { mode: 0o755 });
+      const png = await renderHtmlToPng("<p>hi</p>", { chromePath, timeoutMs: 1000 });
+      expect(png.toString()).toBe("png");
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

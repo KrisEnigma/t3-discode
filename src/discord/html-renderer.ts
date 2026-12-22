@@ -604,6 +604,9 @@ export async function renderHtmlToPng(
         "--disable-dev-shm-usage",
         "--disable-extensions",
         "--no-first-run",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
         "--hide-scrollbars",
         "--force-dark-mode",
         "--force-device-scale-factor=2",
@@ -612,16 +615,29 @@ export async function renderHtmlToPng(
         `--screenshot=${pngFile}`,
         pathToFileURL(htmlFile).href,
       ];
-      // Chrome can exit cleanly without writing the screenshot (slow cold start, or a
-      // profile shared with a running browser), so use a private profile and retry once.
+      // Chrome occasionally hangs, or exits without writing the screenshot, most often on
+      // a cold start. Retry once with a fresh profile, and accept a screenshot that was
+      // written before a hang.
       let buf: Buffer | undefined;
       for (let attempt = 1; !buf; attempt++) {
         const profileArg = `--user-data-dir=${path.join(tmpDir, `profile-${attempt}`)}`;
-        await execFileAsync(chrome, [profileArg, ...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 });
-        buf = await fs.readFile(pngFile).catch((err: unknown) => {
-          if (attempt >= 2) throw err;
-          return undefined;
-        });
+        let runError: unknown;
+        try {
+          await execFileAsync(chrome, [profileArg, ...args], {
+            timeout: timeoutMs,
+            killSignal: "SIGKILL",
+            maxBuffer: 4 * 1024 * 1024,
+            // Without a desktop session, Chrome can wait a long time for D-Bus.
+            env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: "disabled:" },
+          });
+        } catch (err) {
+          runError = err;
+        }
+        try {
+          buf = await fs.readFile(pngFile);
+        } catch (err) {
+          if (attempt >= 2) throw runError ?? err;
+        }
       }
       if (buf.length === 0) {
         throw new Error("Chromium produced an empty PNG screenshot");

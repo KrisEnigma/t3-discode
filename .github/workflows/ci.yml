@@ -22,6 +22,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      # The first Chrome launch on a fresh runner can take longer than a render is allowed to.
+      - name: Warm up Chrome
+        run: time timeout 90 chromium --headless=new --no-sandbox --disable-gpu --screenshot=/tmp/warmup.png about:blank || true
       - run: npm test
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
