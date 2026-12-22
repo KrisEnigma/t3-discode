@@ -6,6 +6,7 @@ import {
   chunkToolTrace,
   expandDiscordThreadMentions,
   formatLinksForDiscord,
+  setT3ThreadResolver,
   formatStatusBadge,
   splitMarkdownByDividers,
   truncateForThreadName,
@@ -43,6 +44,17 @@ describe("chunkMarkdownForDiscord", () => {
     expect(formatStatusBadge("waiting")).toContain("Waiting");
     expect(formatStatusBadge("failed")).toContain("Failed");
     expect(truncateForThreadName("a".repeat(120), 50)).toHaveLength(50);
+  });
+
+  it("renders t3-thread:// links as mentions of the mapped Discord thread", () => {
+    setT3ThreadResolver((id) => (id === "mcp:abc" ? "123456789012345678" : undefined));
+    try {
+      expect(
+        formatLinksForDiscord("[A](t3-thread://v2/env/mcp:abc) [B](t3-thread://v2/env/mcp:other)"),
+      ).toBe("<#123456789012345678> **B**");
+    } finally {
+      setT3ThreadResolver(() => undefined);
+    }
   });
 
   it("rewrites file://, absolute-path, and t3-thread:// links cleanly while preserving https and code", () => {

@@ -293,6 +293,7 @@ describe("subagent waiting & status handling", () => {
     };
 
     const fakeBridge = {
+      attachLinkedThreads: vi.fn(),
       activeTurns: new Map([[binding.t3ThreadId, tracker]]),
       store: { getThreadByT3Id: () => binding },
       withThreadLock: async (_id: string, fn: () => Promise<void>) => fn(),
@@ -436,6 +437,7 @@ describe("subagent waiting & status handling", () => {
     });
 
     const fakeBridge = {
+      attachLinkedThreads: vi.fn(),
       activeTurns: new Map([[binding.t3ThreadId, tracker]]),
       queuedFollowUpThreads: new Set<string>(),
       store: {
@@ -550,6 +552,7 @@ describe("subagent waiting & status handling", () => {
     });
 
     const fakeBridge = {
+      attachLinkedThreads: vi.fn(),
       backgroundSyncInFlight: false,
       client: { isReady: () => true },
       activeTurns: new Map(),

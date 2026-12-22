@@ -105,6 +105,20 @@ function convertMarkdownTablesForDiscord(segment: string): string {
   return out.join("\n");
 }
 
+const T3_THREAD_LINK_REGEX = /t3-thread:\/\/v2\/[^/\s)]+\/([^\s)]+)/gi;
+
+let resolveT3Thread: (t3ThreadId: string) => string | undefined = () => undefined;
+
+/** Lets `t3-thread://` links render as `<#id>` mentions of the mapped Discord thread. */
+export function setT3ThreadResolver(resolver: typeof resolveT3Thread): void {
+  resolveT3Thread = resolver;
+}
+
+/** T3 thread ids referenced by `t3-thread://` links in `text`. */
+export function t3ThreadIdsInText(text: string): string[] {
+  return Array.from(text.matchAll(T3_THREAD_LINK_REGEX), (match) => match[1]!);
+}
+
 /**
  * Rewrites Markdown constructs that Discord cannot render natively (non-HTTP links like
  * `file:///...`, `/abs/path/...`, `t3-thread://...`; GFM tables; `####`-`######` headings;
@@ -134,7 +148,9 @@ export function formatLinksForDiscord(text: string): string {
           if (!label) return full;
 
           if (/^t3-thread:\/\//i.test(rawTarget)) {
-            return `**${label}**`;
+            const [t3ThreadId] = t3ThreadIdsInText(rawTarget);
+            const discordThreadId = t3ThreadId ? resolveT3Thread(t3ThreadId) : undefined;
+            return discordThreadId ? `<#${discordThreadId}>` : `**${label}**`;
           }
 
           if (/^file:\/\//i.test(rawTarget) || /^\/[^/]/.test(rawTarget) || /^[A-Za-z]:[\\/]/.test(rawTarget)) {

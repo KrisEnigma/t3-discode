@@ -49,6 +49,8 @@ import {
   chunkThinkingTrace,
   expandDiscordThreadMentions,
   formatLinksForDiscord,
+  setT3ThreadResolver,
+  t3ThreadIdsInText,
   formatStatusBadge,
   splitMarkdownByDividers,
   stripThreadStatusPrefix,
@@ -1660,6 +1662,7 @@ export class DiscordT3Bridge {
   private readonly startedAtMs = Date.now();
   private readonly attemptedAutoAttachIds = new Set<string>();
   private activeLaunches = 0;
+  private discoveryChain: Promise<void> = Promise.resolve();
   private readonly newThreadDrafts = new Map<string, NewThreadDraft>(); // keyed by draft.id
   private readonly modelSwitchDrafts = new Map<string, ModelSwitchDraft>(); // keyed by draft.id
   private readonly pendingQuestionDrafts = new Map<string, PendingQuestionDraft>(); // keyed by draft.id
@@ -1706,6 +1709,7 @@ export class DiscordT3Bridge {
     private readonly store: StateStore,
     private readonly logger: Logger,
   ) {
+    setT3ThreadResolver((id) => this.store.getThreadByT3Id(id)?.discordThreadId);
     this.voiceTranscriber = new VoiceTranscriber({
       provider: this.config.voiceTranscribeProvider ?? "auto",
       elevenlabsApiKey: this.config.elevenlabsApiKey,
@@ -2030,7 +2034,25 @@ export class DiscordT3Bridge {
    * Discovers newly created T3 threads (e.g. task-generated or started in T3 Code UI)
    * for channels bound to a project and auto-attaches them to Discord.
    */
-  async discoverAndAttachNewThreads(): Promise<void> {
+  discoverAndAttachNewThreads(): Promise<void> {
+    // Serialized so a caller can rely on every listed thread being bound once this resolves.
+    const run = this.discoveryChain.then(() => this.runThreadDiscovery());
+    this.discoveryChain = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * A reply often links a thread it launched seconds ago, before the background
+   * sync has attached it. Attach first so the link renders as a Discord mention.
+   */
+  private async attachLinkedThreads(readRes: T3ThreadReadResult): Promise<void> {
+    const unbound = extractAssistantItems(readRes)
+      .flatMap((item) => t3ThreadIdsInText(item.text))
+      .some((id) => !this.store.getThreadByT3Id(id) && !this.attemptedAutoAttachIds.has(id));
+    if (unbound) await this.discoverAndAttachNewThreads();
+  }
+
+  private async runThreadDiscovery(): Promise<void> {
     if (!this.client.isReady()) return;
     if (this.activeLaunches > 0) return;
 
@@ -3543,6 +3565,8 @@ export class DiscordT3Bridge {
           environmentId: binding.environmentId,
         });
 
+        await this.attachLinkedThreads(readRes);
+
         const latestRun = latestThreadRun(readRes);
         const meta = readThreadMeta(readRes);
         const latestRunStatus = meta.status ?? latestRun?.status;
@@ -3785,6 +3809,7 @@ export class DiscordT3Bridge {
     readRes: T3ThreadReadResult,
     opts: { settledStatus?: string; errorMessage?: string },
   ): Promise<void> {
+    await this.attachLinkedThreads(readRes);
     const tracker = this.stopActiveTurnTracker(binding.t3ThreadId);
     const items = extractAssistantItems(readRes).filter((i) => {
       if (i.position !== -1 && i.position <= binding.lastReadPosition) return false;

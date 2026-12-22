@@ -141,6 +141,7 @@ describe("CoalescedThreadRenamer", () => {
     };
 
     const fakeBridge = {
+      attachLinkedThreads: vi.fn(),
       activeTurns: new Map([[binding.t3ThreadId, tracker]]),
       store: {
         getThreadByT3Id: () => binding,
@@ -220,6 +221,7 @@ describe("CoalescedThreadRenamer", () => {
     };
 
     const fakeBridge = {
+      attachLinkedThreads: vi.fn(),
       config: { allowedUserIds: new Set(["1234000001"]) },
       activeTurns: new Map([[binding.t3ThreadId, tracker]]),
       store: {
@@ -320,6 +322,7 @@ describe("CoalescedThreadRenamer", () => {
     };
 
     const fakeBridge = {
+      attachLinkedThreads: vi.fn(),
       activeTurns: new Map([[binding.t3ThreadId, tracker]]),
       store: { getThreadByT3Id: () => binding },
       withThreadLock: async (_id: string, fn: () => Promise<void>) => fn(),
