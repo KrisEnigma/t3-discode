@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { computeSafeActivityCursor, DiscordT3Bridge } from "../src/discord/bridge.js";
+import { computeSafeActivityCursor, DiscordT3Bridge, extractTraceItems } from "../src/discord/bridge.js";
 import { buildSecretWriteCommands } from "../src/discord/remote-files.js";
 import {
   buildSecretRequestModal,
@@ -135,7 +135,7 @@ describe("secret requests", () => {
   });
 
   it("sends a typed message past an open secret request instead of leaving it waiting", async () => {
-    const sendMessage = vi.fn(async (_params: { mode?: string }) => ({ status: "running" }));
+    const sendMessage = vi.fn(async (_params: { mode?: string }) => ({ status: "queued" }));
     const edit = vi.fn(async () => undefined);
     const card = {
       id: "c",
@@ -146,6 +146,7 @@ describe("secret requests", () => {
     const bridge = Object.assign(Object.create(DiscordT3Bridge.prototype), {
       t3: { sendMessage },
       secretCards: new Map([["c", card]]),
+      restartMessages: new Map(),
     });
     const send = (threadId: string, mode: string) =>
       bridge.sendUserMessage({ threadId, message: "hi", mode });
@@ -182,5 +183,48 @@ describe("secret requests", () => {
     expect(bridge.restartedTurn("t", user("queued earlier"))).toBe(false);
     expect(bridge.restartedTurn("other", user("first"))).toBe(false);
     expect(bridge.restartedTurn("t", { ...user("first"), type: "assistant_message" })).toBe(false);
+  });
+});
+
+describe("turns that wait for an answer", () => {
+  it("keeps what was already posted when the turn resumes", () => {
+    const posted = { thinkingMessages: new Map([["k", []]]), activityCursor: 7, statusMessage: {} };
+    const bridge = Object.assign(Object.create(DiscordT3Bridge.prototype), {
+      activeTurns: new Map([["t", posted]]),
+      pausedTurns: new Map(),
+      config: { activePollIntervalMs: 60_000 },
+      refreshOpsDashboard: vi.fn(),
+    });
+    bridge.pauseActiveTurnTracker("t");
+    expect(bridge.activeTurns.size).toBe(0);
+    bridge.startActiveTurnTracker(
+      { t3ThreadId: "t", discordThreadId: "d", lastReadPosition: 3 },
+      { sendTyping: vi.fn(async () => undefined) },
+    );
+    const resumed = bridge.activeTurns.get("t");
+    clearInterval(resumed.timer);
+    expect(resumed.thinkingMessages).toBe(posted.thinkingMessages);
+    expect(resumed.activityCursor).toBe(7);
+    expect(resumed.statusMessage).toBeUndefined();
+    expect(bridge.pausedTurns.size).toBe(0);
+  });
+
+  it("does not repeat a tool that ran after the answer", () => {
+    const tool = (itemId: string, position: number, toolName: string) => ({
+      itemId, position, type: "dynamic_tool", status: "completed", text: JSON.stringify({ toolName }),
+    });
+    const items = [
+      tool("a", 1, "AskUserQuestion"),
+      { itemId: "q", position: 2, type: "user_input_request", status: "completed", text: "{}" },
+      { itemId: "u", position: 3, type: "user_message", status: "completed", text: "Dog" },
+      tool("b", 4, "Other"),
+    ];
+    const cursor = computeSafeActivityCursor({ items }, 0, {
+      deliveredAssistantKeys: new Set(),
+      deliveredAssistantPositions: new Set(),
+    });
+    const keys = (after: number) => extractTraceItems({ items }, after).map((item) => item.key);
+    expect(keys(0)).toHaveLength(2);
+    expect(keys(cursor)).toEqual([keys(0)[1]]);
   });
 });

@@ -1123,6 +1123,9 @@ export function extractTraceItems(
           pendingGroup.allCompleted = pendingGroup.allCompleted && completed;
         }
       }
+    } else if (kind !== "secret_request") {
+      // The read cursor moves past these, so a group must not continue across them either.
+      flushOpenGroups(true);
     }
   }
   flushOpenGroups(false);
@@ -1683,6 +1686,7 @@ interface SecretCard {
 export class DiscordT3Bridge {
   public readonly client: Client;
   private readonly activeTurns = new Map<string, ActiveTurnTracker>(); // keyed by t3ThreadId
+  private readonly pausedTurns = new Map<string, ActiveTurnTracker>(); // turns waiting for an answer
   private readonly restartMessages = new Map<string, string[]>(); // t3ThreadId -> last messages sent with "restart"
   private readonly queuedFollowUpThreads = new Set<string>(); // t3ThreadIds with a recently queued follow-up
   private readonly syncLocks = new Map<string, Promise<void>>(); // keyed by t3ThreadId
@@ -3021,7 +3025,7 @@ export class DiscordT3Bridge {
     threadChannel: ThreadChannel,
     occurrence: McpEventOccurrence,
   ): Promise<void> {
-    const tracker = this.stopActiveTurnTracker(binding.t3ThreadId);
+    const tracker = this.pauseActiveTurnTracker(binding.t3ThreadId);
     await this.clearStatusMessage(binding, threadChannel, tracker?.statusMessage);
     await this.syncDiscordThreadName(binding, threadChannel, { status: "waiting" });
     const notifyUserId = this.resolveNotifyUserId(binding);
@@ -3281,7 +3285,8 @@ export class DiscordT3Bridge {
       const sent = await this.t3.sendMessage({ ...params, mode: "restart" });
       const recent = this.restartMessages.get(params.threadId) ?? [];
       this.restartMessages.set(params.threadId, [...recent, params.message.trim()].slice(-5));
-      return sent;
+      // T3 Code may report "queued" while it stops the old turn; this message is next either way.
+      return { ...sent, status: sent?.status === "queued" ? "starting" : sent?.status };
     } catch {
       return this.t3.sendMessage({ ...params, mode: "auto" }); // The turn may have just ended
     }
@@ -3365,8 +3370,10 @@ export class DiscordT3Bridge {
     statusMessage?: Message,
     opts?: { announceQueuedUserMessage?: boolean; replyToMessageId?: string },
   ): void {
-    const existing = this.activeTurns.get(binding.t3ThreadId);
+    const existing =
+      this.activeTurns.get(binding.t3ThreadId) ?? this.pausedTurns.get(binding.t3ThreadId);
     if (existing?.timer) clearInterval(existing.timer);
+    this.pausedTurns.delete(binding.t3ThreadId);
 
     const tracker: ActiveTurnTracker = {
       discordThreadId: binding.discordThreadId,
@@ -3399,6 +3406,13 @@ export class DiscordT3Bridge {
 
     this.activeTurns.set(binding.t3ThreadId, tracker);
     void this.refreshOpsDashboard(false);
+  }
+
+  /** Stops polling while the agent waits for an answer, but remembers what was already posted. */
+  private pauseActiveTurnTracker(t3ThreadId: string): ActiveTurnTracker | undefined {
+    const tracker = this.stopActiveTurnTracker(t3ThreadId);
+    if (tracker) this.pausedTurns.set(t3ThreadId, { ...tracker, statusMessage: undefined });
+    return tracker;
   }
 
   private stopActiveTurnTracker(t3ThreadId: string): ActiveTurnTracker | undefined {
@@ -3941,7 +3955,7 @@ export class DiscordT3Bridge {
         }
 
         if (hasPendingInput(readRes, latestRunStatus)) {
-          this.stopActiveTurnTracker(binding.t3ThreadId);
+          this.pauseActiveTurnTracker(binding.t3ThreadId);
           await this.clearStatusMessage(binding, threadChannel, tracker.statusMessage);
           await this.syncDiscordThreadName(binding, threadChannel, { status: "waiting" });
           const notified = await this.notifyPendingQuestions(binding, threadChannel);
@@ -7278,7 +7292,7 @@ export class DiscordT3Bridge {
       }
     });
 
-    if (mode === "queue" || sent?.status === "queued") {
+    if (mode === "queue" || (mode !== "restart" && sent?.status === "queued")) {
       await interaction.editReply(
         binding
           ? this.queuedReply(binding, interaction.user.id, message, sent?.runId)

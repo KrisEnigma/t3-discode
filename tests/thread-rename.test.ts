@@ -232,6 +232,7 @@ describe("CoalescedThreadRenamer", () => {
       withThreadLock: async (_id: string, fn: () => Promise<void>) => fn(),
       getDiscordThreadChannel: vi.fn(async () => fakeThreadChannel),
       stopActiveTurnTracker: vi.fn(() => tracker),
+      pauseActiveTurnTracker: vi.fn(() => tracker),
       clearStatusMessage: vi.fn(async () => undefined),
       notifyPendingQuestions: vi.fn(async () => false),
       resolveNotifyUserId: (
