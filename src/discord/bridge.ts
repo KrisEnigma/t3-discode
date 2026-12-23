@@ -1683,6 +1683,7 @@ interface SecretCard {
 export class DiscordT3Bridge {
   public readonly client: Client;
   private readonly activeTurns = new Map<string, ActiveTurnTracker>(); // keyed by t3ThreadId
+  private readonly restartMessages = new Map<string, string[]>(); // t3ThreadId -> last messages sent with "restart"
   private readonly queuedFollowUpThreads = new Set<string>(); // t3ThreadIds with a recently queued follow-up
   private readonly syncLocks = new Map<string, Promise<void>>(); // keyed by t3ThreadId
   private readonly statusLocks = new Map<string, Promise<unknown>>(); // keyed by discordThreadId
@@ -3277,7 +3278,10 @@ export class DiscordT3Bridge {
 
   private async sendByRestart(params: UserMessageParams): Promise<SentMessage> {
     try {
-      return await this.t3.sendMessage({ ...params, mode: "restart" });
+      const sent = await this.t3.sendMessage({ ...params, mode: "restart" });
+      const recent = this.restartMessages.get(params.threadId) ?? [];
+      this.restartMessages.set(params.threadId, [...recent, params.message.trim()].slice(-5));
+      return sent;
     } catch {
       return this.t3.sendMessage({ ...params, mode: "auto" }); // The turn may have just ended
     }
@@ -3295,6 +3299,18 @@ export class DiscordT3Bridge {
     const sent = await this.sendByRestart(params);
     await this.closeSecretCards(params.threadId);
     return sent;
+  }
+
+  /** True for a message that restarted a turn, so it never waited in the queue. */
+  private restartedTurn(t3ThreadId: string, item: T3ThreadMessageItem): boolean {
+    const kind = String(item.role ?? item.kind ?? item.type ?? "").toLowerCase();
+    if (kind !== "user" && kind !== "user_message") return false;
+    // The item may be cut off, so compare only its start.
+    const start = stripT3McpUserWrapper(String(item.text ?? item.content ?? "")).slice(0, 200);
+    return (
+      start !== "" &&
+      (this.restartMessages.get(t3ThreadId) ?? []).some((message) => message.startsWith(start))
+    );
   }
 
   private hasOpenSecretCard(t3ThreadId: string): boolean {
@@ -3561,6 +3577,16 @@ export class DiscordT3Bridge {
     afterPosition?: number,
   ): Promise<boolean> {
     const hydratedReadRes = await this.hydrateTruncatedImageItems(binding, tracker, readRes);
+    if (
+      tracker.announceQueuedUserMessage &&
+      (readRes.items ?? readRes.messages ?? []).some(
+        (item) =>
+          (item.position ?? -1) > (afterPosition ?? binding.lastReadPosition) &&
+          this.restartedTurn(binding.t3ThreadId, item),
+      )
+    ) {
+      tracker.announceQueuedUserMessage = false;
+    }
     const traceItems = extractTraceItems(
       hydratedReadRes,
       afterPosition ?? binding.lastReadPosition,
@@ -4178,7 +4204,9 @@ export class DiscordT3Bridge {
           const queuedText = stripT3McpUserWrapper(
             String(alreadyStartedQueuedUser.text ?? alreadyStartedQueuedUser.content ?? ""),
           );
-          if (queuedText) {
+          if (this.restartedTurn(binding.t3ThreadId, alreadyStartedQueuedUser)) {
+            announcedNow = true;
+          } else if (queuedText) {
             await threadChannel.send({
               content: formatQueuedTurnStartBanner(queuedText),
               flags: MessageFlags.SuppressNotifications,

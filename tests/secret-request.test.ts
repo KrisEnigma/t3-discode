@@ -165,4 +165,22 @@ describe("secret requests", () => {
     await send("t", "auto");
     expect(modes().at(-1)).toBe("auto");
   });
+
+  it("does not treat a message that restarted the turn as a queued one", async () => {
+    const bridge = Object.assign(Object.create(DiscordT3Bridge.prototype), {
+      t3: { sendMessage: vi.fn(async () => ({ status: "running" })) },
+      restartMessages: new Map(),
+    });
+    await bridge.sendByRestart({ threadId: "t", message: "first" });
+    await bridge.sendByRestart({ threadId: "t", message: "second " });
+    const user = (text: string) => ({
+      type: "user_message",
+      text: `[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n${text}`,
+    });
+    expect(bridge.restartedTurn("t", user("first"))).toBe(true);
+    expect(bridge.restartedTurn("t", user("second"))).toBe(true);
+    expect(bridge.restartedTurn("t", user("queued earlier"))).toBe(false);
+    expect(bridge.restartedTurn("other", user("first"))).toBe(false);
+    expect(bridge.restartedTurn("t", { ...user("first"), type: "assistant_message" })).toBe(false);
+  });
 });
