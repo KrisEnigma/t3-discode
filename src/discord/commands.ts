@@ -3,6 +3,7 @@ import {
   SlashCommandBuilder,
   type RESTPostAPIChatInputApplicationCommandsJSONBody,
 } from "discord.js";
+import { MERGE_METHODS } from "./pr-merge.js";
 
 export interface SlashCommandOptions {
   /** Registers the experimental /usage command (USAGE_ENABLED). */
@@ -516,7 +517,7 @@ export function buildSlashCommands(
 
   const prCmd = new SlashCommandBuilder()
     .setName("pr")
-    .setDescription("Inspect linked PRs, failing CI logs, or re-run checks for this thread")
+    .setDescription("Show linked PRs and CI logs, re-run checks, or merge")
     .addSubcommand((sub) =>
       sub
         .setName("status")
@@ -582,6 +583,38 @@ export function buildSlashCommands(
             .setName("check")
             .setDescription("Optional specific check name to re-run")
             .setRequired(false),
+        )
+        .addIntegerOption((opt) =>
+          opt
+            .setName("number")
+            .setDescription("Optional PR number")
+            .setMinValue(1)
+            .setRequired(false),
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName("repository")
+            .setDescription("Optional owner/repo")
+            .setRequired(false),
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName("environment")
+            .setDescription("Optional environment (name or ID)")
+            .setRequired(false)
+            .setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("merge")
+        .setDescription("Merge this thread's PR, after you confirm")
+        .addStringOption((opt) =>
+          opt
+            .setName("method")
+            .setDescription("How to merge (default: the repository's usual way)")
+            .setRequired(false)
+            .addChoices(...MERGE_METHODS.map((method) => ({ name: method, value: method }))),
         )
         .addIntegerOption((opt) =>
           opt
@@ -733,7 +766,12 @@ export function buildSlashCommands(
         .setRequired(false),
     );
 
+  const helpCmd = new SlashCommandBuilder()
+    .setName("help")
+    .setDescription("How to use this bot");
+
   return [
+    helpCmd.toJSON(),
     envsCmd.toJSON(),
     projectsCmd.toJSON(),
     projectCmd.toJSON(),

@@ -1,0 +1,30 @@
+/** Text of `/help`. Kept short: the README has the full command list. */
+export function buildHelpText(options: { usageEnabled?: boolean } = {}): string {
+  return [
+    "## T3 Discode",
+    "Each Discord thread is a T3 Code thread. Write in it to talk to the agent.",
+    "",
+    "**Start**",
+    "- Write in a project channel, or use `/new` to pick the model and effort first",
+    "- `/ask` starts right away with your default model",
+    "- `/threads` finds existing threads and opens one here",
+    "",
+    "**In a thread**",
+    "- Write a message, or send files or a voice note. While the agent is working, a message reaches it right away",
+    "- `/queue` saves a message for the next turn",
+    "- `/stop` interrupts, `/status` shows what is going on",
+    "- `/models` changes model or effort, `/fork` continues in a copy",
+    "- `/secret` hands over a password or key through a private form",
+    "- `/done` finishes and archives the thread, `/delete` also removes it from Discord",
+    "",
+    "**Pull requests:** `/pr status`, `/pr logs`, `/pr rerun`, `/pr merge`",
+    "",
+    "**Set up**",
+    "- `/bind` links a channel to a project or machine, `/sync` creates a channel for each project",
+    "- `/project` creates or clones a project, `/envs` lists your machines",
+    "- `/schedules` manages scheduled tasks, `/ops` sets the dashboard and inbox channels",
+    ...(options.usageEnabled ? ["- `/usage` shows your rate limits and token use"] : []),
+    "",
+    "-# Permission approvals can only be granted in T3 Code. All commands: <https://github.com/KrisEnigma/t3-discode#commands>",
+  ].join("\n");
+}

@@ -130,6 +130,7 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 
 | Command | Description |
 | --- | --- |
+| `/help` | Show a short guide |
 | `/envs` | List T3 Code environments and their status |
 | `/projects` | List projects |
 | `/project create\|clone` | Create or clone a project |
@@ -152,7 +153,7 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 | `/done` | Settle the thread and archive it in Discord |
 | `/delete` | Archive the T3 Code thread and delete the Discord thread |
 | `/schedules` | Manage T3 Code scheduled tasks |
-| `/pr` | Show linked pull requests and CI logs, or re-run checks |
+| `/pr` | Show linked pull requests and CI logs, re-run checks, or merge after you confirm |
 | `/mcps` | List configured MCP servers |
 | `/ops` | Set the dashboard and inbox channels |
 | `/usage` | Experimental, off by default; see below |

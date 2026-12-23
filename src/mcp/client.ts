@@ -963,6 +963,22 @@ export class T3McpClient {
     });
   }
 
+  async mergePullRequest(params: {
+    number: number;
+    repository: string;
+    expectedHeadSha: string;
+    method?: string;
+    environmentId?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.callTool("pull_request_merge", {
+      number: params.number,
+      repository: params.repository,
+      expectedHeadSha: params.expectedHeadSha,
+      ...(params.method ? { method: params.method } : {}),
+      ...(params.environmentId ? { environmentId: params.environmentId } : {}),
+    });
+  }
+
   async getCiLogs(params: {
     number?: number;
     repository?: string;

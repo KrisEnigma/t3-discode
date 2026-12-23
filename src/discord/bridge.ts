@@ -13,6 +13,16 @@ import {
   type SecretRequest,
   type SecretRequestState,
 } from "./secret-request.js";
+import { buildHelpText } from "./help.js";
+import {
+  buildMergeRow,
+  formatCheckCounts,
+  formatMergeConfirmation,
+  mergeBlocker,
+  type MergeMethod,
+  type PrMergeDraft,
+  type PullRequestState,
+} from "./pr-merge.js";
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -1712,6 +1722,7 @@ export class DiscordT3Bridge {
   private readonly newThreadDrafts = new Map<string, NewThreadDraft>(); // keyed by draft.id
   private readonly modelSwitchDrafts = new Map<string, ModelSwitchDraft>(); // keyed by draft.id
   private readonly pendingQuestionDrafts = new Map<string, PendingQuestionDraft>(); // keyed by draft.id
+  private readonly prMergeDrafts = new Map<string, PrMergeDraft>(); // keyed by draft.id
   private readonly queueActionDrafts = new Map<string, QueueActionDraft>(); // keyed by draft.id
   private readonly scheduleActionDrafts = new Map<string, ScheduleActionDraft>(); // keyed by draft.id
   private readonly activePendingQuestions = new Map<
@@ -5058,6 +5069,9 @@ export class DiscordT3Bridge {
         this.queueActionDrafts.delete(id);
       }
     }
+    for (const [id, draft] of this.prMergeDrafts.entries()) {
+      if (draft.createdAt < cutoff) this.prMergeDrafts.delete(id);
+    }
     for (const [id, draft] of this.scheduleActionDrafts.entries()) {
       if (draft.createdAt < cutoff) {
         this.scheduleActionDrafts.delete(id);
@@ -5667,6 +5681,14 @@ export class DiscordT3Bridge {
           components: [],
         });
       }
+      return;
+    }
+
+    if (
+      customId.startsWith(PICKER_CUSTOM_ID_PREFIX.prMerge) ||
+      customId.startsWith(PICKER_CUSTOM_ID_PREFIX.prMergeCancel)
+    ) {
+      await this.handleMergeButton(interaction);
       return;
     }
 
@@ -6284,6 +6306,12 @@ export class DiscordT3Bridge {
           break;
         case "schedules":
           await this.cmdSchedules(interaction);
+          break;
+        case "help":
+          await interaction.reply({
+            content: buildHelpText({ usageEnabled: this.config.usageEnabled }),
+            flags: MessageFlags.Ephemeral,
+          });
           break;
         case "pr":
           await this.cmdPr(interaction);
@@ -8466,6 +8494,43 @@ export class DiscordT3Bridge {
     }
   }
 
+  private async handleMergeButton(interaction: ButtonInteraction): Promise<void> {
+    this.pruneExpiredDrafts();
+    const draft = this.prMergeDrafts.get(
+      interaction.customId.slice(interaction.customId.indexOf(":") + 1),
+    );
+    if (!draft || draft.userId !== interaction.user.id) {
+      await interaction.update({
+        content: "⏱️ This merge request expired. Run `/pr merge` again.",
+        components: [],
+      });
+      return;
+    }
+    this.prMergeDrafts.delete(draft.id); // One click only
+    const name = `${draft.repository}#${draft.number}`;
+    if (interaction.customId.startsWith(PICKER_CUSTOM_ID_PREFIX.prMergeCancel)) {
+      await interaction.update({ content: `✖️ Did not merge ${name}.`, components: [] });
+      return;
+    }
+    await interaction.update({ content: `🔀 Merging ${name}…`, components: [] });
+    try {
+      // T3 Code refuses if the branch got new commits after the confirmation was shown.
+      await this.t3.mergePullRequest({
+        number: draft.number,
+        repository: draft.repository,
+        expectedHeadSha: draft.headSha,
+        method: draft.method,
+        environmentId: draft.environmentId,
+      });
+      await interaction.editReply({
+        content: `✅ **Merged ${name}**\n${draft.title}`,
+        allowedMentions: { parse: [] },
+      });
+    } catch (err) {
+      await interaction.editReply(`🔴 Could not merge ${name}: ${sanitizeErrorForDiscord(err)}`);
+    }
+  }
+
   private async cmdPr(interaction: ChatInputCommandInteraction): Promise<void> {
     await interaction.deferReply();
     const sub = interaction.options.getSubcommand();
@@ -8537,10 +8602,11 @@ export class DiscordT3Bridge {
         const title = typeof prDetail.title === "string" ? prDetail.title : undefined;
         const url = typeof prDetail.url === "string" ? prDetail.url : undefined;
         const state = typeof prDetail.state === "string" ? prDetail.state : undefined;
-        const mergeable = typeof prDetail.mergeable === "string" ? prDetail.mergeable : undefined;
-        const checks = prDetail.checks as
-          | { passed?: number; failed?: number; pending?: number; total?: number }
-          | undefined;
+        const mergeable =
+          typeof prDetail.mergeability === "string" && prDetail.mergeability !== "unknown"
+            ? prDetail.mergeability
+            : undefined;
+        const checkSummary = formatCheckCounts((prDetail as PullRequestState).checks);
         if (lines.length === 0) {
           lines.push(
             url && title ? `**PR:** [${title}](<${url}>)` : `**PR #${prNumber ?? ""}**`,
@@ -8549,22 +8615,53 @@ export class DiscordT3Bridge {
         const metaParts: string[] = [];
         if (state) metaParts.push(`state: \`${state}\``);
         if (mergeable) metaParts.push(`mergeable: \`${mergeable}\``);
-        if (checks && typeof checks === "object") {
-          const checkSummary = [
-            checks.passed !== undefined ? `✅ ${checks.passed}` : "",
-            checks.failed !== undefined ? `❌ ${checks.failed}` : "",
-            checks.pending !== undefined ? `⏳ ${checks.pending}` : "",
-          ]
-            .filter(Boolean)
-            .join(" ");
-          if (checkSummary) metaParts.push(`checks: ${checkSummary}`);
-        }
+        if (checkSummary) metaParts.push(`checks: ${checkSummary}`);
         if (metaParts.length > 0) {
           lines.push(`**Details:** ${metaParts.join(" · ")}`);
         }
       }
 
       await interaction.editReply(lines.join("\n").slice(0, 1990));
+      return;
+    }
+
+    if (sub === "merge") {
+      if (prNumber === undefined) {
+        await interaction.editReply(
+          "No PR linked to this thread. Pass `number:` and `repository:` to merge a specific PR.",
+        );
+        return;
+      }
+      const pr = (await this.t3.readPullRequest({
+        number: prNumber,
+        repository,
+        include: ["checks"],
+        environmentId: env.environmentId,
+      })) as PullRequestState;
+      const blocker = mergeBlocker(pr);
+      if (blocker) {
+        await interaction.editReply(`Can't merge PR #${prNumber}: ${blocker}.`);
+        return;
+      }
+      const method = (interaction.options.getString("method") as MergeMethod | null) ?? undefined;
+      this.pruneExpiredDrafts();
+      const draft: PrMergeDraft = {
+        id: crypto.randomBytes(6).toString("hex"),
+        userId: interaction.user.id,
+        repository: pr.repository!,
+        number: pr.number!,
+        title: pr.title ?? "",
+        headSha: pr.headSha!,
+        method,
+        environmentId: env.environmentId,
+        createdAt: Date.now(),
+      };
+      this.prMergeDrafts.set(draft.id, draft);
+      await interaction.editReply({
+        content: formatMergeConfirmation(pr, method),
+        components: [buildMergeRow(draft.id)],
+        allowedMentions: { parse: [] },
+      });
       return;
     }
 

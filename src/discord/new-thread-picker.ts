@@ -54,6 +54,8 @@ export const PICKER_CUSTOM_ID_PREFIX = {
   // Queue management buttons
   queueSteer: "t3_q_steer:",
   queueCancel: "t3_q_cancel:",
+  prMerge: "t3_pr_merge:",
+  prMergeCancel: "t3_pr_mcancel:",
   // Mobile-friendly thread action buttons
   threadDone: "t3_th_done:",
   threadModels: "t3_th_models:",
