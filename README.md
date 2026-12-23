@@ -1,3 +1,5 @@
+<img src="docs/images/icon.svg" width="112" alt="T3 Discode icon: a speech bubble with T3 inside">
+
 # T3 Discode
 
 **T3 Code, on Discord.**
@@ -16,7 +18,7 @@ This is an unofficial project, not affiliated with T3 Code or Discord.
 | --- | --- |
 | <img src="docs/images/picker.png" width="420" alt="The new thread picker with model and effort menus and a Launch Thread button"> | <img src="docs/images/question.png" width="420" alt="A transcribed voice note, and an agent question with Postgres and Redis buttons"> |
 
-<sub>Discord's own interface, filled with made-up projects and messages.</sub>
+<sub>These pictures are simulations: Discord's interface, filled with made-up projects and messages.</sub>
 
 ## Compatibility
 
@@ -51,7 +53,7 @@ Permission approvals can only be granted in T3 Code, never from Discord.
 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application.
 2. Under **Bot**, reset and copy the token (`DISCORD_TOKEN`), and enable **Message Content Intent**.
-3. Under **General Information**, copy the Application ID (`DISCORD_CLIENT_ID`).
+3. Under **General Information**, copy the Application ID (`DISCORD_CLIENT_ID`). You can upload [`docs/images/icon.png`](docs/images/icon.png) as the app icon.
 4. Under **OAuth2 → URL Generator**, select the scopes `bot` and `applications.commands`, and these permissions:
    - View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Read Message History, Add Reactions, Embed Links, Attach Files
    - Manage Threads, to rename, archive and delete threads
@@ -159,7 +161,11 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 
 When an agent asks for a password or key, the bot posts a card in the thread with **Enter secret** and **Decline** buttons. **Enter secret** opens a private form. The value is saved to a private file on the machine where the thread runs, and the agent only gets the file's path. For a linked machine, that needs a `REMOTE_FILE_SSH` route. Answering restarts the paused turn, so the agent continues the same conversation with the secret in hand. If you send a normal message instead, it closes the request and the agent gets your message right away.
 
-What you type is not posted in the thread, but it does pass through Discord's servers. Discord does not mask it while you type.
+<img src="docs/images/secret.png" width="420" alt="Simulated card saying the agent needs a staging deploy key, with Enter secret and Decline buttons">
+
+<sub>Simulated, like the pictures above.</sub>
+
+What you type is not posted in the thread, but it does pass through Discord's servers. Discord bots cannot offer a password field, so the value is visible on your screen while you type.
 
 ## Voice notes
 
