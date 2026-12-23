@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRemoteReadArgs, parseRemoteFileHosts } from "../src/discord/remote-files.js";
+import { buildRemoteReadArgs, buildUploadWriteCommands, parseRemoteFileHosts } from "../src/discord/remote-files.js";
 
 describe("remote files", () => {
   it("parses direct and multi-hop routes", () => {
@@ -22,5 +22,13 @@ describe("remote files", () => {
     expect(buildRemoteReadArgs(["laptop"], "/tmp/it's.png").at(-1)).toContain(
       `base64 < '/tmp/it'\\''s.png'`,
     );
+  });
+});
+
+describe("remote uploads", () => {
+  it("rejects file names that could escape the upload folder or the shell", () => {
+    expect(() => buildUploadWriteCommands("../x")).toThrow(/Unsafe/);
+    expect(() => buildUploadWriteCommands("a'b")).toThrow(/Unsafe/);
+    expect(buildUploadWriteCommands("a.txt").posix).toContain("base64 -d");
   });
 });

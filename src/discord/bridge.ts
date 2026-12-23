@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readRemoteFile, writeRemoteSecret } from "./remote-files.js";
+import { readRemoteFile, writeRemoteSecret, writeRemoteUpload } from "./remote-files.js";
 import {
   buildSecretRequestModal,
   buildSecretRequestRow,
@@ -3404,7 +3404,7 @@ export class DiscordT3Bridge {
     return filePath;
   }
 
-  private remoteHops(binding: ThreadBinding): readonly string[] | undefined {
+  private remoteHops(binding: { environmentId?: string; environmentLabel?: string }): readonly string[] | undefined {
     if (!binding.environmentId) return undefined;
     return (
       this.config.remoteFileHosts?.get((binding.environmentLabel ?? "").toLowerCase()) ??
@@ -4400,12 +4400,24 @@ export class DiscordT3Bridge {
     return dest;
   }
 
+  /**
+   * Saves attachments where the agent can read them: locally, or copied to the
+   * linked machine the thread runs on. Returns the paths on that machine.
+   */
   private async downloadDiscordAttachments(
     message: Message,
     attachments?: readonly IncomingDiscordAttachment[],
+    target?: { environmentId?: string; environmentLabel?: string },
   ): Promise<string[]> {
     const list = attachments ?? Array.from(message.attachments.values());
     if (list.length === 0) return [];
+
+    const hops = target?.environmentId ? this.remoteHops(target) : undefined;
+    if (target?.environmentId && !hops) {
+      throw new Error(
+        `This thread runs on another machine (${target.environmentLabel ?? "linked environment"}). Add it to REMOTE_FILE_SSH so attachments can be copied there.`,
+      );
+    }
 
     const savedPaths: string[] = [];
     for (const att of list) {
@@ -4414,8 +4426,14 @@ export class DiscordT3Bridge {
         const res = await fetch(att.url);
         if (!res.ok) continue;
         const buf = Buffer.from(await res.arrayBuffer());
-        savedPaths.push(await this.saveDiscordAttachment(att, buf));
+        const saved = await this.saveDiscordAttachment(att, buf);
+        savedPaths.push(saved);
+        if (hops) {
+          // Fails the whole message: a path the agent cannot open is worse than an error.
+          savedPaths[savedPaths.length - 1] = await writeRemoteUpload(hops, path.basename(saved), buf);
+        }
       } catch (err) {
+        if (hops) throw new Error(`Could not copy ${att.name ?? "the attachment"} to the thread's machine.`);
         this.logger.warn("Failed to download Discord attachment", {
           attachmentId: att.id,
           error: err instanceof Error ? err.message : String(err),
@@ -4507,14 +4525,6 @@ export class DiscordT3Bridge {
       const forwardedAttachments = attachmentList.filter(
         (att) => !voiceResult.voiceAttachmentIds.has(att.id),
       );
-      const attachmentPaths =
-        forwardedAttachments.length > 0
-          ? await this.downloadDiscordAttachments(message, forwardedAttachments)
-          : [];
-      const attachmentBlock =
-        attachmentPaths.length > 0
-          ? `[Discord attachments saved locally — inspect with file reader:\n${attachmentPaths.map((p) => `- ${p}`).join("\n")}\n]`
-          : "";
       const expandedText = content
         ? expandDiscordThreadMentions(content, (id) => this.store.getThreadByDiscordId(id))
         : "";
@@ -4522,8 +4532,7 @@ export class DiscordT3Bridge {
         voiceResult.transcripts.map((entry) => entry.text),
       );
       const expandedContent = [expandedText, voiceBlock].filter(Boolean).join("\n\n");
-      const outgoing = [expandedContent, attachmentBlock].filter(Boolean).join("\n\n");
-      if (!outgoing) return;
+      if (!expandedContent && forwardedAttachments.length === 0) return;
 
       const envChannel = existingForumThread?.parent ?? message.channel;
       const env = await this.resolveEnvironment(bound.environmentId, envChannel as TextChannel);
@@ -4534,6 +4543,20 @@ export class DiscordT3Bridge {
         });
         return;
       }
+
+      const attachmentPaths =
+        forwardedAttachments.length > 0
+          ? await this.downloadDiscordAttachments(message, forwardedAttachments, {
+              environmentId: env.environmentId,
+              environmentLabel: env.label,
+            })
+          : [];
+      const attachmentBlock =
+        attachmentPaths.length > 0
+          ? `[Discord attachments saved locally — inspect with file reader:\n${attachmentPaths.map((p) => `- ${p}`).join("\n")}\n]`
+          : "";
+      const outgoing = [expandedContent, attachmentBlock].filter(Boolean).join("\n\n");
+      if (!outgoing) return;
 
       const [providers, projects] = await Promise.all([
         this.getEnabledProvidersCached(env.environmentId).catch(() => []),
@@ -4676,7 +4699,7 @@ export class DiscordT3Bridge {
       if (!sentViaNativeAttachments) {
         const attachmentPaths =
           forwardedAttachments.length > 0
-            ? await this.downloadDiscordAttachments(message, forwardedAttachments)
+            ? await this.downloadDiscordAttachments(message, forwardedAttachments, binding)
             : [];
         const attachmentBlock =
           attachmentPaths.length > 0

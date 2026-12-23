@@ -83,9 +83,9 @@ export function buildSecretWriteCommands(fileName: string): { posix: string; win
   };
 }
 
-function runSshWithInput(args: string[], input: string): Promise<string> {
+function runSshWithInput(args: string[], input: string, timeout = 30_000): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "ignore"], timeout: 30_000 });
+    const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "ignore"], timeout });
     let out = "";
     child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
     child.stdin.on("error", () => undefined);
@@ -109,6 +109,41 @@ export async function writeRemoteSecret(
     return await runSshWithInput(buildSshArgs(hops, commands.posix), value);
   } catch {
     return runSshWithInput(buildSshArgs(hops, commands.windows), value);
+  }
+}
+
+/** Commands that decode base64 from stdin into a private upload folder and print the path. */
+export function buildUploadWriteCommands(fileName: string): { posix: string; windows: string } {
+  if (!/^[A-Za-z0-9._-]+$/.test(fileName)) throw new Error("Unsafe upload file name");
+  const posix = `umask 077; d="$HOME/.t3-discode/uploads"; mkdir -p "$d" && base64 -d > "$d/${fileName}" && printf %s "$d/${fileName}"`;
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "$ProgressPreference='SilentlyContinue'",
+    "$d=Join-Path $env:USERPROFILE '.t3-discode\\uploads'",
+    "New-Item -ItemType Directory -Force -Path $d | Out-Null",
+    `$p=Join-Path $d '${fileName}'`,
+    "[IO.File]::WriteAllBytes($p,[Convert]::FromBase64String([Console]::In.ReadToEnd()))",
+    "[Console]::Out.Write($p)",
+  ].join(";");
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return {
+    posix: `sh -c ${shellQuote(posix)}`,
+    windows: `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`,
+  };
+}
+
+/** Copies a file to a linked machine and returns its path there. */
+export async function writeRemoteUpload(
+  hops: readonly string[],
+  fileName: string,
+  bytes: Uint8Array,
+): Promise<string> {
+  const commands = buildUploadWriteCommands(fileName);
+  const input = Buffer.from(bytes).toString("base64");
+  try {
+    return await runSshWithInput(buildSshArgs(hops, commands.posix), input, 120_000);
+  } catch {
+    return runSshWithInput(buildSshArgs(hops, commands.windows), input, 120_000);
   }
 }
 
