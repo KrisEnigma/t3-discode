@@ -40,7 +40,7 @@ It needs Node.js 22.12 or newer. I run it on Linux; other systems are untested.
 - **Model and effort pickers**, with Default/Plan mode and your last choice remembered.
 - **Several machines:** bind channels or whole categories to T3 Code environments linked to your server.
 - **Follow-ups:** reply in the thread, attach files, or `#mention` another mapped thread to give the agent its ID.
-- **Voice notes:** transcribed with ElevenLabs Scribe v2 or a local Whisper, then used as the prompt.
+- **Voice notes:** transcribed with ElevenLabs Scribe v3 or a local Whisper, then used as the prompt.
 - **Live activity:** thinking, tool calls, a Stop button, and buttons for agent questions and queued messages.
 - **Media:** local images and HTML renders from the agent are uploaded to Discord.
 - **OPS dashboard:** an optional channel with machine and thread status, plus an inbox for alerts.
@@ -169,7 +169,7 @@ What you type is not posted in the thread, but it does pass through Discord's se
 
 ## Voice notes
 
-With `VOICE_TRANSCRIBE_PROVIDER=auto`, audio goes to ElevenLabs Scribe v2 when `ELEVENLABS_API_KEY` is set, and to local Whisper if that fails or no key is set. Use `whisper` to keep audio on your machine. If nothing is configured, the audio file itself is passed to the agent.
+With `VOICE_TRANSCRIBE_PROVIDER=auto`, audio goes to ElevenLabs Scribe v3 when `ELEVENLABS_API_KEY` is set, and to local Whisper if that fails or no key is set. Use `whisper` to keep audio on your machine. If nothing is configured, the audio file itself is passed to the agent.
 
 Local Whisper needs `ffmpeg` and a Python environment:
 

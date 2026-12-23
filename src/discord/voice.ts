@@ -139,7 +139,7 @@ export async function transcribeWithScribe(
   const bytesCopy = new Uint8Array(input.bytes.byteLength);
   bytesCopy.set(input.bytes);
   const form = new FormData();
-  form.append("model_id", "scribe_v2");
+  form.append("model_id", "scribe_v3");
   const language = options.language?.trim();
   if (language) form.append("language_code", language);
   form.append("tag_audio_events", "false");

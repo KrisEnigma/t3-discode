@@ -41,7 +41,7 @@ describe("voice note detection and formatting", () => {
 });
 
 describe("VoiceTranscriber", () => {
-  it("uses ElevenLabs Scribe v2 with zero retention when the key is configured", async () => {
+  it("uses ElevenLabs Scribe v3 with zero retention when the key is configured", async () => {
     const fetchImpl = vi.fn(async () => {
       return new Response(JSON.stringify({ text: " Revisa el pedido 1234 " }), {
         status: 200,
@@ -68,7 +68,7 @@ describe("VoiceTranscriber", () => {
     expect(url).toBe("https://api.elevenlabs.io/v1/speech-to-text?enable_logging=false");
     expect((init.headers as Record<string, string>)["xi-api-key"]).toBe("test-key");
     const form = init.body as FormData;
-    expect(form.get("model_id")).toBe("scribe_v2");
+    expect(form.get("model_id")).toBe("scribe_v3");
     expect(form.get("language_code")).toBe("spa");
     expect(form.get("tag_audio_events")).toBe("false");
   });
