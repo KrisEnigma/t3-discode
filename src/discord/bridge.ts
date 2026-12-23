@@ -7810,6 +7810,15 @@ export class DiscordT3Bridge {
       return;
     }
 
+    if (!interaction.channel.manageable) {
+      await interaction.reply({
+        content:
+          "🔴 I can't delete threads here: my role needs the **Manage Threads** permission. Nothing was changed. You can use `/done` instead to archive this thread.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const tracker = this.stopActiveTurnTracker(binding.t3ThreadId);
     await this.clearStatusMessage(binding, interaction.channel, tracker?.statusMessage);
@@ -7827,7 +7836,13 @@ export class DiscordT3Bridge {
     await interaction
       .editReply("🗑️ Archived in T3 Code and deleting this Discord thread…")
       .catch(() => undefined);
-    await interaction.channel.delete("Deleted via /delete").catch(() => undefined);
+    await interaction.channel.delete("Deleted via /delete").catch((err) =>
+      interaction
+        .editReply(
+          `🔴 Archived in T3 Code, but Discord did not delete this thread: ${sanitizeErrorForDiscord(err)}`,
+        )
+        .catch(() => undefined),
+    );
   }
 
   private async cmdRename(interaction: ChatInputCommandInteraction): Promise<void> {
