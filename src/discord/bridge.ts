@@ -15,13 +15,16 @@ import {
 } from "./secret-request.js";
 import { buildHelpText } from "./help.js";
 import {
+  buildLogsRequest,
+  buildMergeRequest,
   buildMergeRow,
-  formatCheckCounts,
+  buildRerunRequest,
   formatMergeConfirmation,
   mergeBlocker,
+  pickPullRequest,
+  pullRequestName,
   type MergeMethod,
   type PrMergeDraft,
-  type PullRequestState,
 } from "./pr-merge.js";
 import {
   ActionRowBuilder,
@@ -7384,7 +7387,7 @@ export class DiscordT3Bridge {
               .slice(0, 5)
               .map((pr) => {
                 const label = pr.number ? `#${pr.number}` : pr.title ?? "PR";
-                const state = pr.draft ? "draft" : pr.state ?? "open";
+                const state = pr.isDraft ? "draft" : pr.state ?? "open";
                 return pr.url ? `[${label}](<${pr.url}>) (${state})` : `${label} (${state})`;
               })
               .join(" · ")}`,
@@ -8507,158 +8510,107 @@ export class DiscordT3Bridge {
       return;
     }
     this.prMergeDrafts.delete(draft.id); // One click only
-    const name = `${draft.repository}#${draft.number}`;
+    const name = pullRequestName(draft);
     if (interaction.customId.startsWith(PICKER_CUSTOM_ID_PREFIX.prMergeCancel)) {
       await interaction.update({ content: `✖️ Did not merge ${name}.`, components: [] });
       return;
     }
-    await interaction.update({ content: `🔀 Merging ${name}…`, components: [] });
+    const binding = this.store.getThreadByDiscordId(interaction.channelId);
+    if (!binding) {
+      await interaction.update({ content: "This thread is no longer linked.", components: [] });
+      return;
+    }
+    await interaction.update({
+      content: `🔀 Asked the agent to merge ${name}.`,
+      components: [],
+    });
     try {
-      // T3 Code refuses if the branch got new commits after the confirmation was shown.
-      await this.t3.mergePullRequest({
-        number: draft.number,
-        repository: draft.repository,
-        expectedHeadSha: draft.headSha,
-        method: draft.method,
-        environmentId: draft.environmentId,
-      });
-      await interaction.editReply({
-        content: `✅ **Merged ${name}**\n${draft.title}`,
-        allowedMentions: { parse: [] },
-      });
+      await this.askAgent(binding, interaction.channel, buildMergeRequest(draft, draft.method));
     } catch (err) {
-      await interaction.editReply(`🔴 Could not merge ${name}: ${sanitizeErrorForDiscord(err)}`);
+      await interaction.editReply(
+        `🔴 Could not ask the agent to merge ${name}: ${sanitizeErrorForDiscord(err)}`,
+      );
     }
   }
 
+  /** Sends the thread's agent a request the bot cannot carry out itself. */
+  private async askAgent(
+    binding: ThreadBinding,
+    channel: ChatInputCommandInteraction["channel"] | ButtonInteraction["channel"],
+    message: string,
+  ): Promise<void> {
+    await this.withThreadLock(binding.t3ThreadId, async () => {
+      await this.sendUserMessage({
+        threadId: binding.t3ThreadId,
+        message,
+        mode: "auto",
+        environmentId: binding.environmentId,
+      });
+      await this.markThreadEngaged(binding);
+      if (channel?.isThread()) {
+        const statusMsg = await this.createOrReplaceStatusMessage(binding, channel);
+        this.startActiveTurnTracker(binding, channel, undefined, statusMsg);
+      }
+    });
+  }
+
+  /**
+   * T3 Code offers its pull request and CI tools only to agents inside a thread, so the bot lists
+   * the linked PRs itself and passes everything else to the thread's agent.
+   */
   private async cmdPr(interaction: ChatInputCommandInteraction): Promise<void> {
     await interaction.deferReply();
     const sub = interaction.options.getSubcommand();
     const binding = this.store.getThreadByDiscordId(interaction.channelId);
-    const envInput = interaction.options.getString("environment");
-    const env = envInput
-      ? await this.resolveEnvironment(envInput, interaction.channel)
-      : {
-          environmentId: binding?.environmentId,
-          label: binding?.environmentLabel ?? localEnvLabel(this.config.localEnvLabel),
-          notFound: undefined,
-        };
-    if (env.notFound) {
+    if (!binding) {
+      await interaction.editReply("Run `/pr` inside a Discord thread linked to a T3 Code thread.");
+      return;
+    }
+    const linkedPrs = await this.t3.listThreadPullRequests({
+      threadId: binding.t3ThreadId,
+      environmentId: binding.environmentId,
+    });
+
+    if (sub === "status") {
+      const lines = linkedPrs.slice(0, 10).map((pr) => {
+        const label = `${pr.number ? `#${pr.number} ` : ""}${pr.title ?? "Pull Request"}`;
+        return `• ${pr.url ? `[${label}](<${pr.url}>)` : label} — \`${pr.isDraft ? "draft" : pr.state ?? "open"}\``;
+      });
       await interaction.editReply(
-        `Environment \`${env.notFound}\` not found. Run \`/envs\` to see linked environments.`,
+        lines.length > 0
+          ? ["**Linked pull requests:**", ...lines].join("\n").slice(0, 1990)
+          : "No pull requests are linked to this thread.",
       );
       return;
     }
 
-    let prNumber = interaction.options.getInteger("number") ?? undefined;
-    let repository = interaction.options.getString("repository")?.trim() || undefined;
-    let linkedPrs: Awaited<ReturnType<T3McpClient["listThreadPullRequests"]>> = [];
-
-    if (binding) {
-      linkedPrs = await this.t3
-        .listThreadPullRequests({
-          threadId: binding.t3ThreadId,
-          environmentId: env.environmentId,
-        })
-        .catch(() => []);
-      if (prNumber === undefined && linkedPrs[0]?.number) {
-        prNumber = linkedPrs[0].number;
-      }
-      if (!repository && linkedPrs[0]?.repository) {
-        repository = linkedPrs[0].repository;
-      }
-    }
-
-    if (sub === "status") {
-      if (prNumber === undefined && linkedPrs.length === 0) {
-        await interaction.editReply(
-          "No pull requests are linked to this thread. Pass `number:` and `repository:` (e.g. `owner/repo`) to inspect a specific PR.",
-        );
-        return;
-      }
-
-      const prDetail = await this.t3
-        .readPullRequest({
-          number: prNumber,
-          repository,
-          include: ["checks"],
-          environmentId: env.environmentId,
-        })
-        .catch(() => undefined);
-
-      const lines: string[] = [];
-      if (linkedPrs.length > 0) {
-        lines.push(`**Linked Pull Requests (${env.label}):**`);
-        for (const pr of linkedPrs.slice(0, 10)) {
-          const num = pr.number ? `#${pr.number}` : "";
-          const title = pr.title ?? "Pull Request";
-          const state = pr.draft ? "draft" : pr.state ?? "open";
-          const link = pr.url ? `[${num} ${title}](<${pr.url}>)` : `${num} ${title}`;
-          lines.push(`• ${link} — \`${state}\``);
-        }
-      }
-
-      if (prDetail) {
-        const title = typeof prDetail.title === "string" ? prDetail.title : undefined;
-        const url = typeof prDetail.url === "string" ? prDetail.url : undefined;
-        const state = typeof prDetail.state === "string" ? prDetail.state : undefined;
-        const mergeable =
-          typeof prDetail.mergeability === "string" && prDetail.mergeability !== "unknown"
-            ? prDetail.mergeability
-            : undefined;
-        const checkSummary = formatCheckCounts((prDetail as PullRequestState).checks);
-        if (lines.length === 0) {
-          lines.push(
-            url && title ? `**PR:** [${title}](<${url}>)` : `**PR #${prNumber ?? ""}**`,
-          );
-        }
-        const metaParts: string[] = [];
-        if (state) metaParts.push(`state: \`${state}\``);
-        if (mergeable) metaParts.push(`mergeable: \`${mergeable}\``);
-        if (checkSummary) metaParts.push(`checks: ${checkSummary}`);
-        if (metaParts.length > 0) {
-          lines.push(`**Details:** ${metaParts.join(" · ")}`);
-        }
-      }
-
-      await interaction.editReply(lines.join("\n").slice(0, 1990));
+    const target = pickPullRequest(linkedPrs, {
+      number: interaction.options.getInteger("number") ?? undefined,
+      repository: interaction.options.getString("repository")?.trim() || undefined,
+    });
+    if (typeof target === "string") {
+      await interaction.editReply(target);
       return;
     }
 
     if (sub === "merge") {
-      if (prNumber === undefined) {
-        await interaction.editReply(
-          "No PR linked to this thread. Pass `number:` and `repository:` to merge a specific PR.",
-        );
-        return;
-      }
-      const pr = (await this.t3.readPullRequest({
-        number: prNumber,
-        repository,
-        include: ["checks"],
-        environmentId: env.environmentId,
-      })) as PullRequestState;
-      const blocker = mergeBlocker(pr);
+      const blocker = mergeBlocker(target);
       if (blocker) {
-        await interaction.editReply(`Can't merge PR #${prNumber}: ${blocker}.`);
+        await interaction.editReply(`Can't merge ${pullRequestName(target)}: ${blocker}.`);
         return;
       }
       const method = (interaction.options.getString("method") as MergeMethod | null) ?? undefined;
       this.pruneExpiredDrafts();
       const draft: PrMergeDraft = {
+        ...target,
         id: crypto.randomBytes(6).toString("hex"),
         userId: interaction.user.id,
-        repository: pr.repository!,
-        number: pr.number!,
-        title: pr.title ?? "",
-        headSha: pr.headSha!,
         method,
-        environmentId: env.environmentId,
         createdAt: Date.now(),
       };
       this.prMergeDrafts.set(draft.id, draft);
       await interaction.editReply({
-        content: formatMergeConfirmation(pr, method),
+        content: formatMergeConfirmation(target, method),
         components: [buildMergeRow(draft.id)],
         allowedMentions: { parse: [] },
       });
@@ -8666,51 +8618,14 @@ export class DiscordT3Bridge {
     }
 
     const check = interaction.options.getString("check")?.trim() || undefined;
-
-    if (sub === "logs") {
-      if (prNumber === undefined && !repository) {
-        await interaction.editReply(
-          "No PR linked to this thread. Pass `number:` and `repository:` to fetch CI logs.",
-        );
-        return;
-      }
-      const res = await this.t3.getCiLogs({
-        number: prNumber,
-        repository,
-        check,
-        tailLines: 120,
-        environmentId: env.environmentId,
-      });
-      const rawLogs =
-        typeof res.logs === "string"
-          ? res.logs
-          : typeof res.text === "string"
-            ? res.text
-            : JSON.stringify(res, null, 2);
-      const trimmed = rawLogs.trim() || "No failing CI logs found.";
-      const body = `📋 **CI Logs${prNumber ? ` (#${prNumber})` : ""}${check ? ` — ${check}` : ""}:**\n\`\`\`\n${trimmed.slice(-1750)}\n\`\`\``;
-      await interaction.editReply(body);
-      return;
-    }
-
-    if (sub === "rerun") {
-      if (prNumber === undefined && !repository) {
-        await interaction.editReply(
-          "No PR linked to this thread. Pass `number:` and `repository:` to re-run CI checks.",
-        );
-        return;
-      }
-      await this.t3.rerunCi({
-        number: prNumber,
-        repository,
-        check,
-        environmentId: env.environmentId,
-      });
-      await interaction.editReply(
-        `🔄 Re-running CI checks${prNumber ? ` for PR #${prNumber}` : ""}${check ? ` (\`${check}\`)` : ""} on **${env.label}**.`,
-      );
-      return;
-    }
+    await this.askAgent(
+      binding,
+      interaction.channel,
+      sub === "logs" ? buildLogsRequest(target, check) : buildRerunRequest(target, check),
+    );
+    await interaction.editReply(
+      `${sub === "logs" ? "📋 Asked the agent for the CI logs of" : "🔄 Asked the agent to re-run CI for"} ${pullRequestName(target)}.`,
+    );
   }
 
   private async cmdProject(interaction: ChatInputCommandInteraction): Promise<void> {

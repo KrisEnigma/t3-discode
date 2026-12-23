@@ -248,10 +248,9 @@ export interface T3PullRequestSummary {
   repository?: string;
   title?: string;
   state?: string;
-  draft?: boolean;
-  headRefName?: string;
-  baseRefName?: string;
-  checksSummary?: string;
+  isDraft?: boolean;
+  headBranch?: string;
+  baseBranch?: string;
   [key: string]: unknown;
 }
 
@@ -947,66 +946,6 @@ export class T3McpClient {
       },
     );
     return res.pullRequests ?? [];
-  }
-
-  async readPullRequest(params: {
-    number?: number;
-    repository?: string;
-    include?: Array<"body" | "checks" | "threads" | "comments" | "diff" | "artifacts">;
-    environmentId?: string;
-  }): Promise<Record<string, unknown>> {
-    return this.callTool("pull_request_read", {
-      ...(params.number !== undefined ? { number: params.number } : {}),
-      ...(params.repository ? { repository: params.repository } : {}),
-      ...(params.include ? { include: params.include } : {}),
-      ...(params.environmentId ? { environmentId: params.environmentId } : {}),
-    });
-  }
-
-  async mergePullRequest(params: {
-    number: number;
-    repository: string;
-    expectedHeadSha: string;
-    method?: string;
-    environmentId?: string;
-  }): Promise<Record<string, unknown>> {
-    return this.callTool("pull_request_merge", {
-      number: params.number,
-      repository: params.repository,
-      expectedHeadSha: params.expectedHeadSha,
-      ...(params.method ? { method: params.method } : {}),
-      ...(params.environmentId ? { environmentId: params.environmentId } : {}),
-    });
-  }
-
-  async getCiLogs(params: {
-    number?: number;
-    repository?: string;
-    check?: string;
-    tailLines?: number;
-    environmentId?: string;
-  }): Promise<Record<string, unknown>> {
-    return this.callTool("ci_logs", {
-      ...(params.number !== undefined ? { number: params.number } : {}),
-      ...(params.repository ? { repository: params.repository } : {}),
-      ...(params.check ? { check: params.check } : {}),
-      ...(params.tailLines ? { tailLines: params.tailLines } : {}),
-      ...(params.environmentId ? { environmentId: params.environmentId } : {}),
-    });
-  }
-
-  async rerunCi(params: {
-    number?: number;
-    repository?: string;
-    check?: string;
-    environmentId?: string;
-  }): Promise<Record<string, unknown>> {
-    return this.callTool("ci_rerun", {
-      ...(params.number !== undefined ? { number: params.number } : {}),
-      ...(params.repository ? { repository: params.repository } : {}),
-      ...(params.check ? { check: params.check } : {}),
-      ...(params.environmentId ? { environmentId: params.environmentId } : {}),
-    });
   }
 
   async listWorktrees(params: {

@@ -1,6 +1,7 @@
 import {
   ChannelType,
   SlashCommandBuilder,
+  type SlashCommandSubcommandBuilder,
   type RESTPostAPIChatInputApplicationCommandsJSONBody,
 } from "discord.js";
 import { MERGE_METHODS } from "./pr-merge.js";
@@ -515,127 +516,67 @@ export function buildSlashCommands(
         ),
     );
 
+  const withPrOptions = (sub: SlashCommandSubcommandBuilder): SlashCommandSubcommandBuilder =>
+    sub
+      .addIntegerOption((opt) =>
+        opt
+          .setName("number")
+          .setDescription("PR number (default: the PR linked to this thread)")
+          .setMinValue(1)
+          .setRequired(false),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName("repository")
+          .setDescription("owner/repo (default: this thread's repository)")
+          .setRequired(false),
+      );
+
   const prCmd = new SlashCommandBuilder()
     .setName("pr")
-    .setDescription("Show linked PRs and CI logs, re-run checks, or merge")
+    .setDescription("Show linked PRs, or ask the agent for CI logs, a re-run or a merge")
     .addSubcommand((sub) =>
-      sub
-        .setName("status")
-        .setDescription("Show linked PRs and CI check status")
-        .addIntegerOption((opt) =>
-          opt
-            .setName("number")
-            .setDescription("Optional PR number (auto-detected from thread's linked PRs)")
-            .setMinValue(1)
-            .setRequired(false),
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("repository")
-            .setDescription("Optional owner/repo (auto-detected from thread's linked PRs)")
-            .setRequired(false),
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("environment")
-            .setDescription("Optional environment (name or ID)")
-            .setRequired(false)
-            .setAutocomplete(true),
-        ),
+      sub.setName("status").setDescription("Show the PRs linked to this thread"),
     )
     .addSubcommand((sub) =>
-      sub
-        .setName("logs")
-        .setDescription("Fetch tail of failing CI check logs")
-        .addStringOption((opt) =>
-          opt
-            .setName("check")
-            .setDescription("Optional specific check name")
-            .setRequired(false),
-        )
-        .addIntegerOption((opt) =>
-          opt
-            .setName("number")
-            .setDescription("Optional PR number")
-            .setMinValue(1)
-            .setRequired(false),
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("repository")
-            .setDescription("Optional owner/repo")
-            .setRequired(false),
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("environment")
-            .setDescription("Optional environment (name or ID)")
-            .setRequired(false)
-            .setAutocomplete(true),
-        ),
+      withPrOptions(
+        sub
+          .setName("logs")
+          .setDescription("Ask the agent why CI checks fail")
+          .addStringOption((opt) =>
+            opt
+              .setName("check")
+              .setDescription("Only this check")
+              .setRequired(false),
+          ),
+      ),
     )
     .addSubcommand((sub) =>
-      sub
-        .setName("rerun")
-        .setDescription("Re-run failing CI checks for this PR")
-        .addStringOption((opt) =>
-          opt
-            .setName("check")
-            .setDescription("Optional specific check name to re-run")
-            .setRequired(false),
-        )
-        .addIntegerOption((opt) =>
-          opt
-            .setName("number")
-            .setDescription("Optional PR number")
-            .setMinValue(1)
-            .setRequired(false),
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("repository")
-            .setDescription("Optional owner/repo")
-            .setRequired(false),
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("environment")
-            .setDescription("Optional environment (name or ID)")
-            .setRequired(false)
-            .setAutocomplete(true),
-        ),
+      withPrOptions(
+        sub
+          .setName("rerun")
+          .setDescription("Ask the agent to re-run failing CI checks")
+          .addStringOption((opt) =>
+            opt
+              .setName("check")
+              .setDescription("Only this check")
+              .setRequired(false),
+          ),
+      ),
     )
     .addSubcommand((sub) =>
-      sub
-        .setName("merge")
-        .setDescription("Merge this thread's PR, after you confirm")
-        .addStringOption((opt) =>
-          opt
-            .setName("method")
-            .setDescription("How to merge (default: the repository's usual way)")
-            .setRequired(false)
-            .addChoices(...MERGE_METHODS.map((method) => ({ name: method, value: method }))),
-        )
-        .addIntegerOption((opt) =>
-          opt
-            .setName("number")
-            .setDescription("Optional PR number")
-            .setMinValue(1)
-            .setRequired(false),
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("repository")
-            .setDescription("Optional owner/repo")
-            .setRequired(false),
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("environment")
-            .setDescription("Optional environment (name or ID)")
-            .setRequired(false)
-            .setAutocomplete(true),
-        ),
+      withPrOptions(
+        sub
+          .setName("merge")
+          .setDescription("Ask the agent to merge the PR, after you confirm")
+          .addStringOption((opt) =>
+            opt
+              .setName("method")
+              .setDescription("How to merge (default: the repository's usual way)")
+              .setRequired(false)
+              .addChoices(...MERGE_METHODS.map((method) => ({ name: method, value: method }))),
+          ),
+      ),
     );
 
   const projectCmd = new SlashCommandBuilder()
