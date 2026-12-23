@@ -157,7 +157,7 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 
 ## Secrets
 
-When an agent asks for a password or key, the bot posts a card in the thread with **Enter secret** and **Decline** buttons. **Enter secret** opens a private form. The value is saved to a private file on the machine where the thread runs, and the agent only gets the file's path. For a linked machine, that needs a `REMOTE_FILE_SSH` route. Answering restarts the paused turn, so the agent continues the same conversation with the secret in hand.
+When an agent asks for a password or key, the bot posts a card in the thread with **Enter secret** and **Decline** buttons. **Enter secret** opens a private form. The value is saved to a private file on the machine where the thread runs, and the agent only gets the file's path. For a linked machine, that needs a `REMOTE_FILE_SSH` route. Answering restarts the paused turn, so the agent continues the same conversation with the secret in hand. If you send a normal message instead, it closes the request and the agent gets your message right away.
 
 What you type is not posted in the thread, but it does pass through Discord's servers. Discord does not mask it while you type.
 

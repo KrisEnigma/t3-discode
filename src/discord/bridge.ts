@@ -1665,6 +1665,9 @@ export class CoalescedThreadRenamer {
   }
 }
 
+type UserMessageParams = Parameters<T3McpClient["sendMessage"]>[0];
+type SentMessage = Awaited<ReturnType<T3McpClient["sendMessage"]>>;
+
 /** A secret request shown in Discord. Kept in memory: after a restart the next poll posts a new card. */
 interface SecretCard {
   id: string;
@@ -3259,22 +3262,45 @@ export class DiscordT3Bridge {
    * own app. Restarting the turn closes the request and continues the same conversation.
    */
   private async sendSecretReply(binding: ThreadBinding, message: string): Promise<void> {
-    const params = {
+    await this.sendByRestart({
       threadId: binding.t3ThreadId,
       message,
       environmentId: binding.environmentId,
-    };
-    try {
-      await this.t3.sendMessage({ ...params, mode: "restart" });
-    } catch {
-      await this.t3.sendMessage({ ...params, mode: "auto" }); // The turn may have just ended
-    }
+    });
     await this.markThreadEngaged(binding);
     const threadChannel = await this.getDiscordThreadChannel(binding.discordThreadId);
     if (threadChannel) {
       const statusMsg = await this.createOrReplaceStatusMessage(binding, threadChannel);
       this.startActiveTurnTracker(binding, threadChannel, undefined, statusMsg);
     }
+  }
+
+  private async sendByRestart(params: UserMessageParams): Promise<SentMessage> {
+    try {
+      return await this.t3.sendMessage({ ...params, mode: "restart" });
+    } catch {
+      return this.t3.sendMessage({ ...params, mode: "auto" }); // The turn may have just ended
+    }
+  }
+
+  /**
+   * Sends what the user wrote. If the agent is blocked on a secret request, the message replaces
+   * that wait, as it does in T3 Code's own app; otherwise it would not arrive until the wait ends.
+   */
+  private async sendUserMessage(params: UserMessageParams): Promise<SentMessage> {
+    const mode = params.mode ?? "auto";
+    if (!this.hasOpenSecretCard(params.threadId) || (mode !== "auto" && mode !== "steer")) {
+      return this.t3.sendMessage(params);
+    }
+    const sent = await this.sendByRestart(params);
+    await this.closeSecretCards(params.threadId);
+    return sent;
+  }
+
+  private hasOpenSecretCard(t3ThreadId: string): boolean {
+    return [...this.secretCards.values()].some(
+      (card) => card.t3ThreadId === t3ThreadId && card.request.state === "waiting" && !card.busy,
+    );
   }
 
   /** Saves a secret to a private file on the machine where the thread runs. */
@@ -4538,7 +4564,8 @@ export class DiscordT3Bridge {
       if (
         forwardedAttachments.length > 0 &&
         !binding.environmentId &&
-        !this.activePendingQuestions.has(binding.t3ThreadId)
+        !this.activePendingQuestions.has(binding.t3ThreadId) &&
+        !this.hasOpenSecretCard(binding.t3ThreadId)
       ) {
         sentViaNativeAttachments = await this.trySendDiscordAttachmentsNatively(
           binding.t3ThreadId,
@@ -4585,7 +4612,7 @@ export class DiscordT3Bridge {
       const threadChannel = message.channel;
       await this.withThreadLock(binding.t3ThreadId, async () => {
         if (!answeredPendingQuestion && !sentViaNativeAttachments) {
-          const sent = await this.t3.sendMessage({
+          const sent = await this.sendUserMessage({
             threadId: binding.t3ThreadId,
             message: outgoing,
             mode: "auto",
@@ -6021,7 +6048,7 @@ export class DiscordT3Bridge {
       try {
         const filePath = await this.saveSecretFile(binding, label, secretValue);
 
-        await this.t3.sendMessage({
+        await this.sendUserMessage({
           threadId: binding.t3ThreadId,
           message: `[Secret provided via Discord modal: "${label}". Saved to a private file: ${filePath} — read the value from this file and delete it immediately after use. Never echo the secret value in chat.]`,
           mode: "auto",
@@ -7202,7 +7229,7 @@ export class DiscordT3Bridge {
 
     let sent: { runId?: string; status?: string } | undefined;
     await this.withThreadLock(t3ThreadId, async () => {
-      sent = await this.t3.sendMessage({
+      sent = await this.sendUserMessage({
         threadId: t3ThreadId,
         message,
         mode,
@@ -8760,7 +8787,7 @@ export class DiscordT3Bridge {
       const resolved = resolveExplicitSlashCommand(rawName, args, workspaceRoot);
 
       await this.withThreadLock(binding.t3ThreadId, async () => {
-        await this.t3.sendMessage({
+        await this.sendUserMessage({
           threadId: binding.t3ThreadId,
           message: resolved.prompt,
           mode: "auto",

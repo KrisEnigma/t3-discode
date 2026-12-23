@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { computeSafeActivityCursor } from "../src/discord/bridge.js";
+import { describe, expect, it, vi } from "vitest";
+import { computeSafeActivityCursor, DiscordT3Bridge } from "../src/discord/bridge.js";
 import { buildSecretWriteCommands } from "../src/discord/remote-files.js";
 import {
   buildSecretRequestModal,
@@ -132,5 +132,37 @@ describe("secret requests", () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  it("sends a typed message past an open secret request instead of leaving it waiting", async () => {
+    const sendMessage = vi.fn(async (_params: { mode?: string }) => ({ status: "running" }));
+    const edit = vi.fn(async () => undefined);
+    const card = {
+      id: "c",
+      t3ThreadId: "t",
+      request: { itemId: "s", label: "Key", state: "waiting" },
+      message: { edit },
+    };
+    const bridge = Object.assign(Object.create(DiscordT3Bridge.prototype), {
+      t3: { sendMessage },
+      secretCards: new Map([["c", card]]),
+    });
+    const send = (threadId: string, mode: string) =>
+      bridge.sendUserMessage({ threadId, message: "hi", mode });
+    const modes = () => sendMessage.mock.calls.map(([params]) => params.mode);
+
+    await send("other", "auto");
+    await send("t", "queue");
+    expect(modes()).toEqual(["auto", "queue"]);
+    expect(edit).not.toHaveBeenCalled();
+
+    sendMessage.mockRejectedValueOnce(new Error("no active turn"));
+    await send("t", "auto");
+    expect(modes().slice(2)).toEqual(["restart", "auto"]);
+    expect(card.request.state).toBe("closed");
+    expect(edit).toHaveBeenCalledOnce();
+
+    await send("t", "auto");
+    expect(modes().at(-1)).toBe("auto");
   });
 });
