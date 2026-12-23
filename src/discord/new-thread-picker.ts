@@ -47,6 +47,10 @@ export const PICKER_CUSTOM_ID_PREFIX = {
   questionAnswer: "t3_q_ans:",
   // Ephemeral /secret modal
   secretSubmit: "t3_secret_submit:",
+  // Card for an agent's own secret request
+  secretEnter: "t3_secret_ent:",
+  secretDecline: "t3_secret_dec:",
+  secretAnswer: "t3_secret_ans:",
   // Queue management buttons
   queueSteer: "t3_q_steer:",
   queueCancel: "t3_q_cancel:",

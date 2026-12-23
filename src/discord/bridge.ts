@@ -1,7 +1,18 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readRemoteFile } from "./remote-files.js";
+import { readRemoteFile, writeRemoteSecret } from "./remote-files.js";
+import {
+  buildSecretRequestModal,
+  buildSecretRequestRow,
+  extractSecretRequests,
+  formatSecretAnswer,
+  formatSecretDecline,
+  formatSecretRequestCard,
+  readSecretRequestValues,
+  type SecretRequest,
+  type SecretRequestState,
+} from "./secret-request.js";
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -1159,6 +1170,8 @@ export function computeSafeActivityCursor(
   for (const item of items) {
     const kind = String(item.type ?? item.kind ?? item.role ?? "").toLowerCase();
     const status = String(item.status ?? "").toLowerCase();
+    // An answered or closed secret request may read as cancelled; only an open one holds the cursor.
+    if (kind === "secret_request" && status !== "waiting") continue;
     const completed =
       status === "completed" ||
       status === "failed" ||
@@ -1652,6 +1665,18 @@ export class CoalescedThreadRenamer {
   }
 }
 
+/** A secret request shown in Discord. Kept in memory: after a restart the next poll posts a new card. */
+interface SecretCard {
+  id: string;
+  discordThreadId: string;
+  t3ThreadId: string;
+  request: SecretRequest;
+  message?: Message;
+  /** An answer is on its way; polls must not close the card meanwhile. */
+  busy?: boolean;
+  createdAt: number;
+}
+
 export class DiscordT3Bridge {
   public readonly client: Client;
   private readonly activeTurns = new Map<string, ActiveTurnTracker>(); // keyed by t3ThreadId
@@ -1673,6 +1698,7 @@ export class DiscordT3Bridge {
     string,
     { requestId: string; questionId: string; draftId?: string }
   >(); // keyed by t3ThreadId
+  private readonly secretCards = new Map<string, SecretCard>(); // keyed by card.id
   private readonly notifiedQuestionKeys = new Set<string>(); // `${t3ThreadId}:${requestId}`
   private readonly threadIdRefs = new Map<string, string>(); // short ref -> full t3ThreadId (>100 chars)
   private readonly subagentInspectRefs = new Map<
@@ -2549,9 +2575,7 @@ export class DiscordT3Bridge {
         if (!stat.isFile() || stat.size === 0 || stat.size > 24 * 1024 * 1024) return undefined;
         return new AttachmentBuilder(filePath, { name });
       }
-      const hops =
-        this.config.remoteFileHosts?.get((binding.environmentLabel ?? "").toLowerCase()) ??
-        this.config.remoteFileHosts?.get(binding.environmentId.toLowerCase());
+      const hops = this.remoteHops(binding);
       if (!hops) return undefined;
       const data = await readRemoteFile(hops, filePath);
       return data.length > 0 ? new AttachmentBuilder(data, { name }) : undefined;
@@ -3152,6 +3176,144 @@ export class DiscordT3Bridge {
     }
   }
 
+  // --- Secret requests ---
+
+  /** Posts a card for each secret the agent is waiting for, and updates it once the wait is over. */
+  private async syncSecretRequests(
+    binding: ThreadBinding,
+    threadChannel: ThreadChannel,
+    readRes: T3ThreadReadResult,
+  ): Promise<void> {
+    for (const request of extractSecretRequests(readRes)) {
+      const existing = [...this.secretCards.values()].find(
+        (card) =>
+          card.t3ThreadId === binding.t3ThreadId && card.request.itemId === request.itemId,
+      );
+      if (existing) {
+        if (request.state !== "waiting" && !existing.busy) {
+          await this.finishSecretCard(existing, request.state);
+        }
+        continue;
+      }
+      if (request.state !== "waiting") continue;
+
+      const card: SecretCard = {
+        id: crypto.randomBytes(6).toString("hex"),
+        discordThreadId: binding.discordThreadId,
+        t3ThreadId: binding.t3ThreadId,
+        request,
+        createdAt: Date.now(),
+      };
+      this.secretCards.set(card.id, card);
+      const notifyUserId = this.resolveNotifyUserId(binding);
+      try {
+        card.message = await threadChannel.send({
+          content: formatSecretRequestCard(request, this.formatUserMentionPrefix(binding)),
+          components: [buildSecretRequestRow(card.id, request.url)],
+          allowedMentions: { users: notifyUserId ? [notifyUserId] : [] },
+          ...(isThreadSilent(binding)
+            ? { flags: MessageFlags.SuppressNotifications, ...SILENT_MENTION_GUARD }
+            : {}),
+        });
+      } catch (err) {
+        this.secretCards.delete(card.id); // Try again on the next poll
+        this.logger.warn("Could not post secret request card", {
+          t3ThreadId: binding.t3ThreadId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        continue;
+      }
+      void this.postOpsInboxAlert({
+        kind: "question",
+        title: "Agent needs a secret",
+        detail: request.label,
+        discordThreadId: binding.discordThreadId,
+        projectTitle: binding.t3ProjectTitle,
+        environmentLabel: binding.environmentLabel ?? localEnvTag(this.config.localEnvLabel),
+        mentionUserId: notifyUserId,
+      });
+    }
+  }
+
+  private async finishSecretCard(card: SecretCard, state: SecretRequestState): Promise<void> {
+    if (card.request.state !== "waiting") return;
+    card.request = { ...card.request, state };
+    await card.message
+      ?.edit({
+        content: formatSecretRequestCard(card.request),
+        components: [],
+        allowedMentions: { parse: [] },
+      })
+      .catch(() => undefined);
+  }
+
+  private async closeSecretCards(t3ThreadId: string): Promise<void> {
+    for (const card of this.secretCards.values()) {
+      if (card.t3ThreadId === t3ThreadId && !card.busy) await this.finishSecretCard(card, "closed");
+    }
+  }
+
+  /**
+   * Answers an agent that is blocked on a secret request. A steered message would only arrive
+   * once the request times out, because T3 Code releases it early just for messages typed in its
+   * own app. Restarting the turn closes the request and continues the same conversation.
+   */
+  private async sendSecretReply(binding: ThreadBinding, message: string): Promise<void> {
+    const params = {
+      threadId: binding.t3ThreadId,
+      message,
+      environmentId: binding.environmentId,
+    };
+    try {
+      await this.t3.sendMessage({ ...params, mode: "restart" });
+    } catch {
+      await this.t3.sendMessage({ ...params, mode: "auto" }); // The turn may have just ended
+    }
+    await this.markThreadEngaged(binding);
+    const threadChannel = await this.getDiscordThreadChannel(binding.discordThreadId);
+    if (threadChannel) {
+      const statusMsg = await this.createOrReplaceStatusMessage(binding, threadChannel);
+      this.startActiveTurnTracker(binding, threadChannel, undefined, statusMsg);
+    }
+  }
+
+  /** Saves a secret to a private file on the machine where the thread runs. */
+  private async saveSecretFile(
+    binding: ThreadBinding,
+    label: string,
+    value: string,
+  ): Promise<string> {
+    const safeLabel = label.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 40) || "secret";
+    const fileName = `secret-${Date.now()}-${crypto.randomBytes(4).toString("hex")}-${safeLabel}.txt`;
+    if (binding.environmentId) {
+      const hops = this.remoteHops(binding);
+      if (!hops) {
+        throw new Error(
+          `This thread runs on another machine (${binding.environmentLabel ?? "linked environment"}). Add it to REMOTE_FILE_SSH so the secret can be saved there.`,
+        );
+      }
+      return writeRemoteSecret(hops, fileName, value);
+    }
+    const secretsDir = path.join(path.dirname(this.config.statePath), "secrets");
+    await fs.mkdir(secretsDir, { recursive: true, mode: 0o700 });
+    const filePath = path.resolve(secretsDir, fileName);
+    await fs.writeFile(filePath, value, { mode: 0o600 });
+    return filePath;
+  }
+
+  private remoteHops(binding: ThreadBinding): readonly string[] | undefined {
+    if (!binding.environmentId) return undefined;
+    return (
+      this.config.remoteFileHosts?.get((binding.environmentLabel ?? "").toLowerCase()) ??
+      this.config.remoteFileHosts?.get(binding.environmentId.toLowerCase())
+    );
+  }
+
+  private getOpenSecretCard(cardId: string): SecretCard | undefined {
+    const card = this.secretCards.get(cardId);
+    return card?.request.state === "waiting" && !card.busy ? card : undefined;
+  }
+
   // --- Active-Turn Progress Tracking & Message Sync ---
 
   private startActiveTurnTracker(
@@ -3699,6 +3861,7 @@ export class DiscordT3Bridge {
 
         // Always append/update permanent thinking trace messages in chronological order
         await this.syncThinkingHistory(binding, threadChannel, tracker, readRes, undefined, readAfter);
+        await this.syncSecretRequests(binding, threadChannel, readRes);
         const nextSafeCursor = Math.max(
           tracker.activityCursor ?? -1,
           computeSafeActivityCursor(readRes, readAfter, tracker),
@@ -3709,6 +3872,7 @@ export class DiscordT3Bridge {
         }
 
         if (isSettledStatus(latestRunStatus)) {
+          await this.closeSecretCards(binding.t3ThreadId);
           // Fetch full message view on settle so final replies aren't truncated at 2500 chars
           const fullMsgRes = await readThreadPagesAfter(this.t3, {
             threadId: binding.t3ThreadId,
@@ -4804,6 +4968,9 @@ export class DiscordT3Bridge {
         this.pendingQuestionDrafts.delete(id);
       }
     }
+    for (const [id, card] of this.secretCards.entries()) {
+      if (card.createdAt < Date.now() - 24 * 60 * 60_000) this.secretCards.delete(id);
+    }
     for (const [id, draft] of this.queueActionDrafts.entries()) {
       // Queued turns can wait behind a long run, so keep their buttons for a day.
       if (draft.createdAt < Date.now() - 24 * 60 * 60_000) {
@@ -5202,6 +5369,39 @@ export class DiscordT3Bridge {
         return;
       }
       await interaction.showModal(buildQuickQueueModal(binding.discordThreadId));
+      return;
+    }
+
+    if (
+      customId.startsWith(PICKER_CUSTOM_ID_PREFIX.secretEnter) ||
+      customId.startsWith(PICKER_CUSTOM_ID_PREFIX.secretDecline)
+    ) {
+      const declining = customId.startsWith(PICKER_CUSTOM_ID_PREFIX.secretDecline);
+      const card = this.getOpenSecretCard(customId.slice(customId.indexOf(":") + 1));
+      const binding = card && this.store.getThreadByDiscordId(card.discordThreadId);
+      if (!card || !binding) {
+        await interaction.reply({
+          content: "⏱️ This request is no longer open. Use `/secret` to send one anyway.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (!declining) {
+        await interaction.showModal(buildSecretRequestModal(card.id, card.request));
+        return;
+      }
+      card.busy = true;
+      try {
+        await interaction.deferUpdate();
+        await this.sendSecretReply(binding, formatSecretDecline(card.request.label));
+        await this.finishSecretCard(card, "declined");
+      } catch (err) {
+        card.busy = false;
+        await interaction.followUp({
+          content: `🔴 Could not decline: ${sanitizeErrorForDiscord(err)}`,
+          flags: MessageFlags.Ephemeral,
+        });
+      }
       return;
     }
 
@@ -5754,6 +5954,46 @@ export class DiscordT3Bridge {
       return;
     }
 
+    if (interaction.customId.startsWith(PICKER_CUSTOM_ID_PREFIX.secretAnswer)) {
+      const card = this.getOpenSecretCard(
+        interaction.customId.slice(PICKER_CUSTOM_ID_PREFIX.secretAnswer.length),
+      );
+      const binding = card && this.store.getThreadByDiscordId(card.discordThreadId);
+      if (!card || !binding) {
+        await interaction.reply({
+          content:
+            "⏱️ This request closed before you sent it, so nothing was saved. Use `/secret` to send it anyway.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const { values, missing } = readSecretRequestValues(card.request, (id) =>
+        interaction.fields.getTextInputValue(id),
+      );
+      if (missing.length > 0 || values.length === 0) {
+        await interaction.reply({
+          content: `Nothing was sent. Still needed: ${missing.join(", ") || "a value"}.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      card.busy = true;
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const files: Array<{ name: string; path: string }> = [];
+        for (const { name, value } of values) {
+          files.push({ name, path: await this.saveSecretFile(binding, name, value) });
+        }
+        await this.sendSecretReply(binding, formatSecretAnswer(card.request.label, files));
+        await this.finishSecretCard(card, "saved");
+        await interaction.editReply("🔒 Sent to the agent as a private file.");
+      } catch (err) {
+        card.busy = false;
+        await interaction.editReply(`🔴 Failed to deliver secret: ${sanitizeErrorForDiscord(err)}`);
+      }
+      return;
+    }
+
     if (interaction.customId.startsWith(PICKER_CUSTOM_ID_PREFIX.secretSubmit)) {
       const discordThreadId = interaction.customId.slice(
         PICKER_CUSTOM_ID_PREFIX.secretSubmit.length,
@@ -5779,18 +6019,11 @@ export class DiscordT3Bridge {
 
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       try {
-        const secretsDir = path.join(path.dirname(this.config.statePath), "secrets");
-        await fs.mkdir(secretsDir, { recursive: true, mode: 0o700 });
-        const safeLabel = label.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 40) || "secret";
-        const filePath = path.resolve(
-          secretsDir,
-          `secret-${Date.now()}-${crypto.randomBytes(4).toString("hex")}-${safeLabel}.txt`,
-        );
-        await fs.writeFile(filePath, secretValue, { mode: 0o600 });
+        const filePath = await this.saveSecretFile(binding, label, secretValue);
 
         await this.t3.sendMessage({
           threadId: binding.t3ThreadId,
-          message: `[Secret provided via Discord modal: "${label}". Saved to local 0600 file: ${filePath} — read the value from this file and delete it with \`rm -f ${filePath}\` immediately after use. Never echo the secret value in chat.]`,
+          message: `[Secret provided via Discord modal: "${label}". Saved to a private file: ${filePath} — read the value from this file and delete it immediately after use. Never echo the secret value in chat.]`,
           mode: "auto",
           environmentId: binding.environmentId,
         });

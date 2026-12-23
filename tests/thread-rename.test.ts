@@ -162,6 +162,8 @@ describe("CoalescedThreadRenamer", () => {
       syncDiscordThreadName,
       refreshOpsDashboard,
       syncThinkingHistory: vi.fn(async () => false),
+      syncSecretRequests: vi.fn(async () => undefined),
+      closeSecretCards: vi.fn(async () => undefined),
       logger: { debug: vi.fn() },
     };
 
@@ -253,6 +255,8 @@ describe("CoalescedThreadRenamer", () => {
       postOpsInboxAlert,
       refreshOpsDashboard,
       syncThinkingHistory: vi.fn(async () => false),
+      syncSecretRequests: vi.fn(async () => undefined),
+      closeSecretCards: vi.fn(async () => undefined),
       logger: { debug: vi.fn() },
     };
 
@@ -341,6 +345,8 @@ describe("CoalescedThreadRenamer", () => {
       syncDiscordThreadName,
       refreshOpsDashboard,
       syncThinkingHistory: vi.fn(async () => false),
+      syncSecretRequests: vi.fn(async () => undefined),
+      closeSecretCards: vi.fn(async () => undefined),
       logger: { debug: vi.fn() },
     };
 

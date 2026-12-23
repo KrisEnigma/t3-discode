@@ -321,6 +321,8 @@ describe("subagent waiting & status handling", () => {
       syncDiscordThreadName,
       refreshOpsDashboard,
       syncThinkingHistory: vi.fn(async () => false),
+      syncSecretRequests: vi.fn(async () => undefined),
+      closeSecretCards: vi.fn(async () => undefined),
       buildSubagentStatusPreview: vi.fn(async () => ({ body: "🤖 Subagent working", buttons: [] })),
       logger: { debug: vi.fn() },
     };
@@ -505,6 +507,8 @@ describe("subagent waiting & status handling", () => {
       syncDiscordThreadName: vi.fn(async () => undefined),
       refreshOpsDashboard: vi.fn(async () => undefined),
       syncThinkingHistory: vi.fn(async () => false),
+      syncSecretRequests: vi.fn(async () => undefined),
+      closeSecretCards: vi.fn(async () => undefined),
       clearStatusMessage,
       sendAssistantItemsByRun,
       createOrReplaceStatusMessage,

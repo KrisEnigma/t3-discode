@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -48,13 +48,68 @@ function readCommand(filePath: string): string {
   return `test "$(wc -c < ${quoted})" -le ${MAX_BYTES} && base64 < ${quoted}`;
 }
 
-/** Arguments for `ssh` that read `filePath` on the last hop. */
-export function buildRemoteReadArgs(hops: readonly string[], filePath: string): string[] {
-  let command = readCommand(filePath);
+/** Arguments for `ssh` that run `command` on the last hop. */
+function buildSshArgs(hops: readonly string[], command: string): string[] {
   for (let i = hops.length - 1; i > 0; i--) {
     command = `ssh ${SSH_OPTIONS.join(" ")} ${hops[i]} ${shellQuote(command)}`;
   }
   return [...SSH_OPTIONS, hops[0]!, command];
+}
+
+/** Arguments for `ssh` that read `filePath` on the last hop. */
+export function buildRemoteReadArgs(hops: readonly string[], filePath: string): string[] {
+  return buildSshArgs(hops, readCommand(filePath));
+}
+
+/** Commands that save stdin to a private file in the home folder and print its path. */
+export function buildSecretWriteCommands(fileName: string): { posix: string; windows: string } {
+  if (!/^[A-Za-z0-9._-]+$/.test(fileName)) throw new Error("Unsafe secret file name");
+  const posix = `umask 077; d="$HOME/.t3-discode/secrets"; mkdir -p "$d" && chmod 700 "$d" && cat > "$d/${fileName}" && printf %s "$d/${fileName}"`;
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "$ProgressPreference='SilentlyContinue'",
+    "$d=Join-Path $env:USERPROFILE '.t3-discode\\secrets'",
+    "New-Item -ItemType Directory -Force -Path $d | Out-Null",
+    `$p=Join-Path $d '${fileName}'`,
+    "$i=New-Object IO.StreamReader([Console]::OpenStandardInput(),(New-Object Text.UTF8Encoding $false))",
+    "[IO.File]::WriteAllText($p,$i.ReadToEnd())",
+    "[Console]::Out.Write($p)",
+  ].join(";");
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return {
+    // Through `sh -c`, so a Windows shell fails cleanly instead of half-running it.
+    posix: `sh -c ${shellQuote(posix)}`,
+    windows: `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`,
+  };
+}
+
+function runSshWithInput(args: string[], input: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "ignore"], timeout: 30_000 });
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
+    child.stdin.on("error", () => undefined);
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0 && out.trim()) resolve(out.trim());
+      else reject(new Error(`ssh exited with code ${code}`));
+    });
+    child.stdin.end(input);
+  });
+}
+
+/** Saves a secret on a linked machine and returns its path there. The value only travels on stdin. */
+export async function writeRemoteSecret(
+  hops: readonly string[],
+  fileName: string,
+  value: string,
+): Promise<string> {
+  const commands = buildSecretWriteCommands(fileName);
+  try {
+    return await runSshWithInput(buildSshArgs(hops, commands.posix), value);
+  } catch {
+    return runSshWithInput(buildSshArgs(hops, commands.windows), value);
+  }
 }
 
 export async function readRemoteFile(hops: readonly string[], filePath: string): Promise<Buffer> {

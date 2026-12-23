@@ -77,7 +77,7 @@ Fill in the four `DISCORD_*` values. [`.env.example`](.env.example) describes ev
 | `T3_MCP_URL` | `http://127.0.0.1:3773/mcp` | T3 Code's MCP endpoint |
 | `TIMEZONE` | system time zone | IANA zone for displayed times |
 | `LOCAL_ENV_LABEL` | none | Name for the machine the bot connects to; `Server` is shown as `Local (Server)` |
-| `REMOTE_FILE_SSH` | none | SSH routes for showing media from linked machines, e.g. `laptop=laptop;desktop=gateway>desktop` |
+| `REMOTE_FILE_SSH` | none | SSH routes for showing media from, and saving secrets to, linked machines, e.g. `laptop=laptop;desktop=gateway>desktop` |
 | `VOICE_TRANSCRIBE_PROVIDER` | `auto` | `auto`, `scribe`, `whisper` or `off` |
 | `VOICE_TRANSCRIBE_LANGUAGE` | detect | Language code such as `eng` or `deu` |
 | `WHISPER_PYTHON` | none | Python for local transcription |
@@ -145,7 +145,7 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 | `/stop` | Interrupt the active turn |
 | `/models` | List models, or switch this thread's model and effort |
 | `/answer` | Answer an agent question |
-| `/secret` | Hand a secret to the agent through a private form, saved to a `0600` file |
+| `/secret` | Hand a secret to the agent through a private form, saved to a private file |
 | `/rename` | Rename the thread, or regenerate its title |
 | `/done` | Settle the thread and archive it in Discord |
 | `/delete` | Archive the T3 Code thread and delete the Discord thread |
@@ -154,6 +154,12 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 | `/mcps` | List configured MCP servers |
 | `/ops` | Set the dashboard and inbox channels |
 | `/usage` | Experimental, off by default; see below |
+
+## Secrets
+
+When an agent asks for a password or key, the bot posts a card in the thread with **Enter secret** and **Decline** buttons. **Enter secret** opens a private form. The value is saved to a private file on the machine where the thread runs, and the agent only gets the file's path. For a linked machine, that needs a `REMOTE_FILE_SSH` route. Answering restarts the paused turn, so the agent continues the same conversation with the secret in hand.
+
+What you type is not posted in the thread, but it does pass through Discord's servers. Discord does not mask it while you type.
 
 ## Voice notes
 
