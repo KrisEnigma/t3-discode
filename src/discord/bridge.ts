@@ -1907,6 +1907,8 @@ export class DiscordT3Bridge {
                   }
                 }
               }
+              // An archived Discord thread cannot be renamed, so close it on the next round instead.
+              if (!titleOrModelChanged) await this.closeIfSettledInT3(binding, readRes.thread);
               return;
             }
 
@@ -2089,6 +2091,34 @@ export class DiscordT3Bridge {
     } finally {
       this.backgroundSyncInFlight = false;
     }
+  }
+
+  /**
+   * Closes the Discord thread when its T3 Code thread was settled or archived there. Each settle
+   * counts once, so a thread the user opens again in Discord stays open.
+   */
+  private async closeIfSettledInT3(
+    binding: ThreadBinding,
+    thread: T3ThreadReadResult["thread"],
+  ): Promise<void> {
+    if (!thread?.settled && !thread?.archived) return;
+    const settle = thread.settledAt ?? "archived";
+    if (binding.closedForSettle === settle) return;
+    try {
+      const channel = await this.client.channels.fetch(binding.discordThreadId);
+      if (channel?.isThread() && !channel.archived) {
+        await channel.setArchived(true, "Settled in T3 Code");
+      }
+    } catch (err) {
+      // Give up if the thread is gone or the bot may not close it; retry anything else.
+      const code = (err as { code?: unknown }).code;
+      if (code !== 10003 && code !== 50001 && code !== 50013) throw err;
+      this.logger.warn("Could not close a settled Discord thread", {
+        discordThreadId: binding.discordThreadId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    await this.store.setClosedForSettle(binding.discordThreadId, settle);
   }
 
   /**

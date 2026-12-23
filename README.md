@@ -150,7 +150,7 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 | `/answer` | Answer an agent question |
 | `/secret` | Hand a secret to the agent through a private form, saved to a private file |
 | `/rename` | Rename the thread, or regenerate its title |
-| `/done` | Settle the thread and archive it in Discord |
+| `/done` | Settle the thread and archive it in Discord. Settling it in T3 Code archives it here too |
 | `/delete` | Archive the T3 Code thread and delete the Discord thread |
 | `/schedules` | Manage T3 Code scheduled tasks |
 | `/pr` | Show linked pull requests, or ask the agent for CI logs, a re-run, or a merge after you confirm |

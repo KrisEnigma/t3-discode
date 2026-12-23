@@ -33,6 +33,8 @@ export interface ThreadBinding {
    * start silent and become engaged once the user writes from Discord.
    */
   silent?: boolean;
+  /** The T3 Code settle this Discord thread was last closed for, so each one closes it only once. */
+  closedForSettle?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -200,6 +202,14 @@ export class StateStore implements EventCursorStore {
     if (!existing) return;
     if (existing.silent === silent) return;
     existing.silent = silent;
+    existing.updatedAt = new Date().toISOString();
+    await this.persist();
+  }
+
+  async setClosedForSettle(discordThreadId: string, settle: string): Promise<void> {
+    const existing = this.state.threads[discordThreadId];
+    if (!existing) return;
+    existing.closedForSettle = settle;
     existing.updatedAt = new Date().toISOString();
     await this.persist();
   }

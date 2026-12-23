@@ -160,6 +160,9 @@ export interface T3ThreadReadResult {
     pendingRequestCount?: number;
     pendingQuestionRequestIds?: string[];
     pendingBackgroundTasks?: T3PendingBackgroundTask[];
+    settled?: boolean;
+    settledAt?: string | null;
+    archived?: boolean;
   };
   threadId?: string;
   title?: string;
