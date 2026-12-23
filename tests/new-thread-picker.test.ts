@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatModelOptions } from "../src/discord/bridge.js";
 import type { T3ProviderCapability } from "../src/mcp/client.js";
 import {
   buildModelCatalog,
@@ -378,5 +379,14 @@ describe("new-thread-picker", () => {
 
     const grok = catalog.find((m) => m.modelId === "grok-4.7")!;
     expect(cycleExtraOptionValue(grok, "contextWindow", {})).toEqual({ contextWindow: "500k" });
+  });
+});
+
+describe("formatModelOptions", () => {
+  it("shows options in both shapes T3 Code uses", () => {
+    expect(formatModelOptions([{ id: "effort", value: "high" }])).toBe(" (effort=high)");
+    expect(formatModelOptions({ effort: "high", fast: true })).toBe(" (effort=high, fast=true)");
+    expect(formatModelOptions([])).toBe("");
+    expect(formatModelOptions(undefined)).toBe("");
   });
 });

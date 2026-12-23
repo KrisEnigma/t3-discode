@@ -1577,6 +1577,18 @@ function latestThreadRun(readRes: T3ThreadReadResult) {
   );
 }
 
+/** Model options come as `{ effort: "high" }` or as `[{ id: "effort", value: "high" }]`. */
+export function formatModelOptions(options: unknown): string {
+  const pairs = Array.isArray(options)
+    ? options.map((option: { id?: unknown; value?: unknown }) => [option?.id, option?.value])
+    : Object.entries(options ?? {});
+  const text = pairs
+    .filter(([id, value]) => id !== undefined && value !== undefined && typeof value !== "object")
+    .map(([id, value]) => `${String(id)}=${String(value)}`)
+    .join(", ");
+  return text && ` (${text})`;
+}
+
 function extractModelAndEffortFromConfig(configRes: Record<string, unknown>): {
   model?: string;
   effort?: string;
@@ -7327,12 +7339,12 @@ export class DiscordT3Bridge {
     const status = latestRun?.status ?? meta.status ?? "unknown";
     const modelSel = (
       configRes as {
-        modelSelection?: { instanceId?: string; model?: string; options?: Record<string, unknown> };
+        modelSelection?: { instanceId?: string; model?: string; options?: unknown };
       }
     ).modelSelection;
 
     const modelText = modelSel
-      ? `\`${modelSel.instanceId}/${modelSel.model}\`${modelSel.options && Object.keys(modelSel.options).length > 0 ? ` (${Object.entries(modelSel.options).map(([k, v]) => `${k}=${String(v)}`).join(", ")})` : ""}`
+      ? `\`${modelSel.instanceId}/${modelSel.model}\`${formatModelOptions(modelSel.options)}`
       : meta.providerInstanceId && meta.model
         ? `\`${meta.providerInstanceId}/${meta.model}\``
         : undefined;
@@ -8391,7 +8403,7 @@ export class DiscordT3Bridge {
           this.scheduleActionDrafts.set(draft.id, draft);
           drafts.push(draft);
         }
-        return `${idx + 1}. ${badge} **${t.title ?? t.scheduledTaskId}**\n   \`${sched}\`${nextPart}${last}`;
+        return `${idx + 1}. ${badge} **${t.title ?? t.scheduledTaskId}**\n   ${sched}${nextPart}${last}`;
       });
 
       const header = `⏰ **Scheduled Tasks — ${env.label}** (${tasks.length})\n\n`;
