@@ -15,6 +15,12 @@ import {
 } from "./secret-request.js";
 import { buildHelpText } from "./help.js";
 import {
+  UPDATE_CONFIRMATION,
+  buildUpdateRow,
+  formatUpdateReport,
+  runUpdateCommand,
+} from "./update.js";
+import {
   buildLogsRequest,
   buildMergeRequest,
   buildMergeRow,
@@ -63,6 +69,13 @@ import type {
 import type { McpEventOccurrence, T3MilestoneEventType } from "../mcp/events.js";
 import type { StateStore, ThreadBinding, ThreadStatusKind } from "../state/store.js";
 import {
+  DEFAULT_AUTO_RESUME_PROMPT,
+  DEFAULT_RESUME_BUFFER_MS,
+  detectUsageLimit,
+  formatDiscordTimestamp,
+  parseResumeWhenInput,
+} from "./auto-resume.js";
+import {
   KNOWN_BUILTIN_SLASH_COMMANDS,
   discoverCustomCommands,
   resolveExplicitSlashCommand,
@@ -91,9 +104,12 @@ import {
   buildQuestionButtonRows,
   buildQueueActionRows,
   buildQuickQueueModal,
+  buildResumeLaterModal,
   buildScheduleActionRows,
+  buildScheduledResumeCancelRow,
   buildSecretModal,
   buildStopButtonRow,
+  buildUsageLimitActionRow,
   cycleExtraOptionValue,
   decodeModelKey,
   encodeModelKey,
@@ -1725,6 +1741,7 @@ export class DiscordT3Bridge {
   private readonly newThreadDrafts = new Map<string, NewThreadDraft>(); // keyed by draft.id
   private readonly modelSwitchDrafts = new Map<string, ModelSwitchDraft>(); // keyed by draft.id
   private readonly pendingQuestionDrafts = new Map<string, PendingQuestionDraft>(); // keyed by draft.id
+  private updateRunning = false;
   private readonly prMergeDrafts = new Map<string, PrMergeDraft>(); // keyed by draft.id
   private readonly queueActionDrafts = new Map<string, QueueActionDraft>(); // keyed by draft.id
   private readonly scheduleActionDrafts = new Map<string, ScheduleActionDraft>(); // keyed by draft.id
@@ -1756,6 +1773,12 @@ export class DiscordT3Bridge {
     null;
   private backgroundSyncTimer: NodeJS.Timeout | null = null;
   private backgroundSyncInFlight = false;
+  private resumeCheckTimer: NodeJS.Timeout | null = null;
+  private resumeCheckInFlight = false;
+  private readonly detectedLimitResets = new Map<
+    string,
+    { resetAtMs: number; windowLabel?: string; detectedAt: number }
+  >();
   private lastDashboardRefreshAt = 0;
   private lastDashboardFingerprint = "";
   private dashboardRefreshInFlight = false;
@@ -1829,6 +1852,7 @@ export class DiscordT3Bridge {
     await this.client.login(this.config.discordToken);
     const triggerInitialSync = () => {
       void this.syncMappedThreadsFromT3();
+      void this.processDueScheduledResumes();
     };
     if (this.client.isReady()) {
       triggerInitialSync();
@@ -1840,6 +1864,11 @@ export class DiscordT3Bridge {
         void this.syncMappedThreadsFromT3();
       }, this.config.eventFallbackPollMs);
     }
+    if (!this.resumeCheckTimer) {
+      this.resumeCheckTimer = setInterval(() => {
+        void this.processDueScheduledResumes();
+      }, 15_000);
+    }
   }
 
   async stop(): Promise<void> {
@@ -1847,12 +1876,89 @@ export class DiscordT3Bridge {
       clearInterval(this.backgroundSyncTimer);
       this.backgroundSyncTimer = null;
     }
+    if (this.resumeCheckTimer) {
+      clearInterval(this.resumeCheckTimer);
+      this.resumeCheckTimer = null;
+    }
     for (const tracker of this.activeTurns.values()) {
       if (tracker.timer) clearInterval(tracker.timer);
     }
     this.activeTurns.clear();
     this.threadRenamer.stop();
     await this.client.destroy();
+  }
+
+  /**
+   * Fires any persisted one-shot auto-resumes whose `runAt` timestamp has elapsed.
+   */
+  async processDueScheduledResumes(): Promise<void> {
+    if (this.resumeCheckInFlight || !this.client.isReady()) return;
+    const due = this.store
+      .listScheduledResumes()
+      .filter((r) => {
+        const ts = Date.parse(r.runAt);
+        return !Number.isFinite(ts) || ts <= Date.now();
+      });
+    if (due.length === 0) return;
+
+    this.resumeCheckInFlight = true;
+    try {
+      for (const resume of due) {
+        await this.withThreadLock(resume.t3ThreadId, async () => {
+          const current = this.store.getScheduledResume(resume.discordThreadId);
+          if (!current || current.createdAt !== resume.createdAt) return;
+          await this.store.deleteScheduledResume(resume.discordThreadId);
+
+          const binding = this.store.getThreadByDiscordId(resume.discordThreadId);
+          if (!binding) return;
+          const threadChannel = await this.getDiscordThreadChannel(binding.discordThreadId);
+          if (!threadChannel) return;
+
+          if (threadChannel.archived) {
+            await threadChannel.setArchived(false).catch(() => undefined);
+          }
+
+          const reasonNote = resume.reason ? ` (${resume.reason})` : "";
+          const silentThread = isThreadSilent(binding);
+          await threadChannel
+            .send({
+              content: `⏰ **Resuming thread automatically**${reasonNote} — scheduled by <@${resume.requestedByUserId}>.`,
+              ...(silentThread
+                ? { flags: MessageFlags.SuppressNotifications, ...SILENT_MENTION_GUARD }
+                : { allowedMentions: { parse: [] } }),
+            })
+            .catch(() => undefined);
+
+          const statusMsg = await this.createOrReplaceStatusMessage(
+            binding,
+            threadChannel,
+            "⏳ **Resuming thread…**",
+          );
+          try {
+            await this.t3.sendMessage({
+              threadId: binding.t3ThreadId,
+              message: resume.prompt,
+              mode: "auto",
+              environmentId: binding.environmentId,
+            });
+            await this.markThreadEngaged(binding);
+            this.startActiveTurnTracker(binding, threadChannel, undefined, statusMsg);
+          } catch (err) {
+            await this.clearStatusMessage(binding, threadChannel, statusMsg);
+            await threadChannel
+              .send({
+                content: `🔴 **Auto-resume failed:** ${sanitizeErrorForDiscord(err)}`,
+                ...(silentThread
+                  ? { flags: MessageFlags.SuppressNotifications, ...SILENT_MENTION_GUARD }
+                  : {}),
+              })
+              .catch(() => undefined);
+          }
+        });
+      }
+    } finally {
+      this.resumeCheckInFlight = false;
+    }
   }
 
   /**
@@ -4186,14 +4292,62 @@ export class DiscordT3Bridge {
     const silentThread = isThreadSilent(binding);
     if (opts.settledStatus === "failed") {
       const mentionPrefix = notifyUserId ? `<@${notifyUserId}> ` : "";
-      await threadChannel.send({
-        content: `🔴 ${mentionPrefix}**Agent turn failed**${opts.errorMessage ? `: ${opts.errorMessage.slice(0, 300)}` : ""}`,
-        components: [actionRow],
-        ...(items.length > 0 || silentThread
-          ? { flags: MessageFlags.SuppressNotifications }
-          : {}),
-        ...(silentThread ? SILENT_MENTION_GUARD : {}),
-      });
+      let limitInfo = detectUsageLimit(readRes, opts.errorMessage);
+      if (limitInfo.resetAtMs === undefined) {
+        const activityRes = await this.t3
+          .readThread({
+            threadId: binding.t3ThreadId,
+            view: "activity",
+            limit: 20,
+            environmentId: binding.environmentId,
+          })
+          .catch(() => undefined);
+        if (activityRes) {
+          const fromActivity = detectUsageLimit(activityRes, opts.errorMessage);
+          if (fromActivity.isUsageLimit || fromActivity.resetAtMs !== undefined) {
+            limitInfo = {
+              isUsageLimit: limitInfo.isUsageLimit || fromActivity.isUsageLimit,
+              resetAtMs: fromActivity.resetAtMs ?? limitInfo.resetAtMs,
+              windowLabel: fromActivity.windowLabel ?? limitInfo.windowLabel,
+              detail: fromActivity.detail ?? limitInfo.detail,
+            };
+          }
+        }
+      }
+
+      if (limitInfo.isUsageLimit) {
+        const hasFutureReset =
+          limitInfo.resetAtMs !== undefined && limitInfo.resetAtMs > Date.now();
+        if (hasFutureReset && limitInfo.resetAtMs !== undefined) {
+          this.detectedLimitResets.set(binding.discordThreadId, {
+            resetAtMs: limitInfo.resetAtMs,
+            windowLabel: limitInfo.windowLabel,
+            detectedAt: Date.now(),
+          });
+        }
+        const windowNote = limitInfo.windowLabel ? ` (${limitInfo.windowLabel})` : "";
+        const resetLine =
+          hasFutureReset && limitInfo.resetAtMs !== undefined
+            ? ` — resets ${formatDiscordTimestamp(limitInfo.resetAtMs, "t")} (${formatDiscordTimestamp(limitInfo.resetAtMs, "R")}).\nClick **Resume at reset** or run \`/resume\` to continue automatically once limits refill.`
+            : `${opts.errorMessage ? `: ${opts.errorMessage.slice(0, 300)}` : ""}\nClick **Resume later…** or run \`/resume when:2h\` to schedule an automatic resume.`;
+        await threadChannel.send({
+          content: `⏳ ${mentionPrefix}**Usage limit reached**${windowNote}${resetLine}`,
+          components: [buildUsageLimitActionRow(binding.discordThreadId, hasFutureReset)],
+          ...(items.length > 0 || silentThread
+            ? { flags: MessageFlags.SuppressNotifications }
+            : {}),
+          ...(silentThread ? SILENT_MENTION_GUARD : {}),
+        });
+      } else {
+        await threadChannel.send({
+          content: `🔴 ${mentionPrefix}**Agent turn failed**${opts.errorMessage ? `: ${opts.errorMessage.slice(0, 300)}` : ""}`,
+          components: [actionRow],
+          ...(items.length > 0 || silentThread
+            ? { flags: MessageFlags.SuppressNotifications }
+            : {}),
+          ...(silentThread ? SILENT_MENTION_GUARD : {}),
+        });
+      }
     } else if (opts.settledStatus === "interrupted" || opts.settledStatus === "cancelled") {
       await threadChannel.send({
         content: "⛔ Agent turn stopped.",
@@ -5523,6 +5677,57 @@ export class DiscordT3Bridge {
       return;
     }
 
+    if (customId.startsWith(PICKER_CUSTOM_ID_PREFIX.threadResume)) {
+      const discordThreadId = customId.slice(PICKER_CUSTOM_ID_PREFIX.threadResume.length);
+      const binding = this.store.getThreadByDiscordId(discordThreadId);
+      if (!binding) {
+        await interaction.reply({
+          content: "This thread is no longer mapped to T3 Code.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const cached = this.detectedLimitResets.get(discordThreadId);
+      if (cached && cached.resetAtMs > Date.now()) {
+        await interaction.deferReply();
+        const runAtMs = cached.resetAtMs + DEFAULT_RESUME_BUFFER_MS;
+        await this.store.setScheduledResume({
+          discordThreadId: binding.discordThreadId,
+          t3ThreadId: binding.t3ThreadId,
+          environmentId: binding.environmentId,
+          runAt: new Date(runAtMs).toISOString(),
+          prompt: DEFAULT_AUTO_RESUME_PROMPT,
+          requestedByUserId: interaction.user.id,
+          reason: cached.windowLabel ? `${cached.windowLabel} reset` : "usage limit reset",
+        });
+        await interaction.editReply({
+          content: `⏰ **Auto-resume scheduled** for ${formatDiscordTimestamp(runAtMs, "t")} (${formatDiscordTimestamp(runAtMs, "R")})${cached.windowLabel ? ` (${cached.windowLabel} + 1m buffer)` : ""}.\nI'll prompt the agent to check the state of the work (including any stopped subagents) and continue.`,
+          components: [buildScheduledResumeCancelRow(binding.discordThreadId)],
+        });
+        return;
+      }
+      // No cached future reset (e.g. bot restarted or limit had no timestamp): open modal
+      await interaction.showModal(buildResumeLaterModal(binding.discordThreadId));
+      return;
+    }
+
+    if (customId.startsWith(PICKER_CUSTOM_ID_PREFIX.threadResumeCancel)) {
+      const discordThreadId = customId.slice(PICKER_CUSTOM_ID_PREFIX.threadResumeCancel.length);
+      const removed = await this.store.deleteScheduledResume(discordThreadId);
+      if (!removed) {
+        await interaction.reply({
+          content: "No auto-resume is currently scheduled for this thread.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.update({
+        content: "✖️ **Cancelled scheduled auto-resume** for this thread.",
+        components: [],
+      });
+      return;
+    }
+
     if (
       customId.startsWith(PICKER_CUSTOM_ID_PREFIX.secretEnter) ||
       customId.startsWith(PICKER_CUSTOM_ID_PREFIX.secretDecline)
@@ -5737,6 +5942,11 @@ export class DiscordT3Bridge {
           components: [],
         });
       }
+      return;
+    }
+
+    if (customId.startsWith(PICKER_CUSTOM_ID_PREFIX.update)) {
+      await this.handleUpdateButton(interaction);
       return;
     }
 
@@ -6064,6 +6274,44 @@ export class DiscordT3Bridge {
       return;
     }
 
+    if (interaction.customId.startsWith(PICKER_CUSTOM_ID_PREFIX.threadResumeSubmit)) {
+      const discordThreadId = interaction.customId.slice(
+        PICKER_CUSTOM_ID_PREFIX.threadResumeSubmit.length,
+      );
+      const binding = this.store.getThreadByDiscordId(discordThreadId);
+      if (!binding) {
+        await interaction.reply({
+          content: "This thread is no longer mapped to T3 Code.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const whenRaw = interaction.fields.getTextInputValue("when").trim();
+      const promptRaw = interaction.fields.getTextInputValue("prompt").trim();
+      const parsed = parseResumeWhenInput(whenRaw);
+      if (!parsed.runAtMs) {
+        await interaction.reply({
+          content: `⚠️ ${parsed.error ?? "Invalid time."}`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await this.store.setScheduledResume({
+        discordThreadId: binding.discordThreadId,
+        t3ThreadId: binding.t3ThreadId,
+        environmentId: binding.environmentId,
+        runAt: new Date(parsed.runAtMs).toISOString(),
+        prompt: promptRaw || DEFAULT_AUTO_RESUME_PROMPT,
+        requestedByUserId: interaction.user.id,
+        reason: `scheduled (${whenRaw})`,
+      });
+      await interaction.reply({
+        content: `⏰ **Auto-resume scheduled** for ${formatDiscordTimestamp(parsed.runAtMs, "f")} (${formatDiscordTimestamp(parsed.runAtMs, "R")}).${promptRaw ? `\n> ${promptRaw.slice(0, 200)}` : ""}`,
+        components: [buildScheduledResumeCancelRow(binding.discordThreadId)],
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith(PICKER_CUSTOM_ID_PREFIX.threadQueueSubmit)) {
       const discordThreadId = interaction.customId.slice(
         PICKER_CUSTOM_ID_PREFIX.threadQueueSubmit.length,
@@ -6290,6 +6538,9 @@ export class DiscordT3Bridge {
 
     try {
       switch (interaction.commandName) {
+        case "update":
+          await this.cmdUpdate(interaction);
+          break;
         case "envs":
           await this.cmdEnvs(interaction);
           break;
@@ -6345,6 +6596,9 @@ export class DiscordT3Bridge {
         case "queue":
           await this.cmdQueue(interaction);
           break;
+        case "resume":
+          await this.cmdResume(interaction);
+          break;
         case "delete":
           await this.cmdDelete(interaction);
           break;
@@ -6365,7 +6619,10 @@ export class DiscordT3Bridge {
           break;
         case "help":
           await interaction.reply({
-            content: buildHelpText({ usageEnabled: this.config.usageEnabled }),
+            content: buildHelpText({
+              usageEnabled: this.config.usageEnabled,
+              updateEnabled: Boolean(this.config.updateCommand),
+            }),
             flags: MessageFlags.Ephemeral,
           });
           break;
@@ -7458,6 +7715,17 @@ export class DiscordT3Bridge {
       ...(modelText ? [`**Model:** ${modelText}`] : []),
       ...prLines,
       ...(pending.length > 0 ? [`**Pending questions:** ${pending.length} (use \`/answer\`)`] : []),
+      ...(() => {
+        const scheduled = binding
+          ? this.store.getScheduledResume(binding.discordThreadId)
+          : undefined;
+        if (!scheduled) return [];
+        const runAtMs = Date.parse(scheduled.runAt);
+        if (!Number.isFinite(runAtMs)) return [];
+        return [
+          `**Scheduled resume:** ${formatDiscordTimestamp(runAtMs, "f")} (${formatDiscordTimestamp(runAtMs, "R")})`,
+        ];
+      })(),
       ...(latestRun?.error ? [`**Last error:** ${latestRun.error.slice(0, 300)}`] : []),
     ];
 
@@ -7761,6 +8029,113 @@ export class DiscordT3Bridge {
       return;
     }
     await interaction.showModal(buildSecretModal(binding.discordThreadId));
+  }
+
+  private async cmdResume(interaction: ChatInputCommandInteraction): Promise<void> {
+    const binding = this.store.getThreadByDiscordId(interaction.channelId);
+    if (!binding) {
+      await interaction.reply({
+        content: "Run `/resume` inside a mapped Discord thread.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const cancel = interaction.options.getBoolean("cancel") ?? false;
+    if (cancel) {
+      const removed = await this.store.deleteScheduledResume(binding.discordThreadId);
+      await interaction.reply({
+        content: removed
+          ? "✖️ **Cancelled scheduled auto-resume** for this thread."
+          : "No auto-resume is currently scheduled for this thread.",
+        ...(removed ? {} : { flags: MessageFlags.Ephemeral }),
+      });
+      return;
+    }
+
+    const whenRaw = interaction.options.getString("when")?.trim();
+    const promptRaw = interaction.options.getString("prompt")?.trim();
+
+    if (!whenRaw && !promptRaw) {
+      const existing = this.store.getScheduledResume(binding.discordThreadId);
+      if (existing) {
+        const existingMs = Date.parse(existing.runAt);
+        await interaction.reply({
+          content: [
+            `⏰ **Auto-resume is scheduled** for ${formatDiscordTimestamp(existingMs, "f")} (${formatDiscordTimestamp(existingMs, "R")}).`,
+            `> ${existing.prompt.slice(0, 300)}`,
+            "-# Pass `when:` to reschedule or click Cancel below.",
+          ].join("\n"),
+          components: [buildScheduledResumeCancelRow(binding.discordThreadId)],
+        });
+        return;
+      }
+    }
+
+    await interaction.deferReply();
+
+    let runAtMs: number | undefined;
+    let reason: string | undefined;
+
+    if (!whenRaw || /^(?:auto|reset)$/i.test(whenRaw)) {
+      const readRes = await this.t3
+        .readThread({
+          threadId: binding.t3ThreadId,
+          view: "activity",
+          limit: 30,
+          environmentId: binding.environmentId,
+        })
+        .catch(() => undefined);
+      const limitInfo = detectUsageLimit(readRes);
+      if (limitInfo.resetAtMs !== undefined) {
+        if (limitInfo.resetAtMs <= Date.now()) {
+          await interaction.editReply(
+            `✅ The detected ${limitInfo.windowLabel ?? "usage limit"} already reset (${formatDiscordTimestamp(limitInfo.resetAtMs, "R")}). You can reply directly in this thread or run \`/resume when:1m\`.`,
+          );
+          return;
+        }
+        runAtMs = limitInfo.resetAtMs + DEFAULT_RESUME_BUFFER_MS;
+        reason = limitInfo.windowLabel
+          ? `${limitInfo.windowLabel} reset`
+          : "usage limit reset";
+      } else {
+        await interaction.editReply(
+          "No upcoming usage-limit reset time was found in this thread's recent activity.\nSpecify a time manually, e.g. `/resume when:4h26m`, `/resume when:30m`, or `/resume when:20:25`.",
+        );
+        return;
+      }
+    } else {
+      const parsed = parseResumeWhenInput(whenRaw);
+      if (!parsed.runAtMs) {
+        await interaction.editReply(`⚠️ ${parsed.error ?? "Invalid time."}`);
+        return;
+      }
+      runAtMs = parsed.runAtMs;
+      reason = `scheduled (${whenRaw})`;
+    }
+
+    const prompt = promptRaw || DEFAULT_AUTO_RESUME_PROMPT;
+    await this.store.setScheduledResume({
+      discordThreadId: binding.discordThreadId,
+      t3ThreadId: binding.t3ThreadId,
+      environmentId: binding.environmentId,
+      runAt: new Date(runAtMs).toISOString(),
+      prompt,
+      requestedByUserId: interaction.user.id,
+      reason,
+    });
+
+    const bufferNote =
+      !whenRaw || /^(?:auto|reset)$/i.test(whenRaw) ? " (includes +1m safety buffer)" : "";
+    await interaction.editReply({
+      content: [
+        `⏰ **Auto-resume scheduled** for ${formatDiscordTimestamp(runAtMs, "f")} (${formatDiscordTimestamp(runAtMs, "R")})${bufferNote}.`,
+        promptRaw
+          ? `> ${promptRaw.slice(0, 300)}`
+          : "I'll prompt the agent to check the state of the work (including any stopped subagents) and continue.",
+      ].join("\n"),
+      components: [buildScheduledResumeCancelRow(binding.discordThreadId)],
+    });
   }
 
   private async cmdQueue(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -8679,6 +9054,41 @@ export class DiscordT3Bridge {
     await interaction.editReply(
       `${sub === "logs" ? "📋 Asked the agent for the CI logs of" : "🔄 Asked the agent to re-run CI for"} ${pullRequestName(target)}.`,
     );
+  }
+
+  private async cmdUpdate(interaction: ChatInputCommandInteraction): Promise<void> {
+    const command = this.config.updateCommand;
+    if (!command) {
+      await interaction.reply({ content: "Set `UPDATE_COMMAND` to use /update.", flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (!interaction.options.getBoolean("check")) {
+      await interaction.reply({ content: UPDATE_CONFIRMATION, components: [buildUpdateRow()] });
+      return;
+    }
+    await interaction.deferReply();
+    await interaction.editReply(formatUpdateReport("Current versions", await runUpdateCommand(command, ["check"])));
+  }
+
+  private async handleUpdateButton(interaction: ButtonInteraction): Promise<void> {
+    const command = this.config.updateCommand;
+    if (interaction.customId.endsWith("cancel") || !command) {
+      await interaction.update({ content: "✖️ Did not update.", components: [] });
+      return;
+    }
+    if (this.updateRunning) {
+      await interaction.update({ content: "An update is already running.", components: [] });
+      return;
+    }
+    this.updateRunning = true;
+    try {
+      await interaction.update({ content: "⏳ Updating. This takes a few minutes.", components: [] });
+      const result = await runUpdateCommand(command);
+      // Edit the message itself: the interaction token expires after 15 minutes.
+      await interaction.message.edit(formatUpdateReport("Updated", result));
+    } finally {
+      this.updateRunning = false;
+    }
   }
 
   private async cmdProject(interaction: ChatInputCommandInteraction): Promise<void> {

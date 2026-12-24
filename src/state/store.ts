@@ -70,6 +70,17 @@ export interface OpsChannelsConfig {
   updatedAt: string;
 }
 
+export interface ScheduledResume {
+  discordThreadId: string;
+  t3ThreadId: string;
+  environmentId?: string;
+  runAt: string;
+  prompt: string;
+  requestedByUserId: string;
+  reason?: string;
+  createdAt: string;
+}
+
 export interface PersistedState {
   version: 1;
   threads: Record<string, ThreadBinding>; // keyed by discordThreadId
@@ -78,6 +89,7 @@ export interface PersistedState {
   eventCursors: Record<string, string>;
   userPreferences: Record<string, UserModelPreference>; // keyed by discordUserId
   opsChannels?: OpsChannelsConfig;
+  scheduledResumes?: Record<string, ScheduledResume>; // keyed by discordThreadId
 }
 
 const EMPTY_STATE: PersistedState = {
@@ -87,6 +99,7 @@ const EMPTY_STATE: PersistedState = {
   categoryEnvironments: {},
   eventCursors: {},
   userPreferences: {},
+  scheduledResumes: {},
 };
 
 export class StateStore implements EventCursorStore {
@@ -107,6 +120,7 @@ export class StateStore implements EventCursorStore {
         eventCursors: parsed.eventCursors ?? {},
         userPreferences: parsed.userPreferences ?? {},
         ...(parsed.opsChannels ? { opsChannels: parsed.opsChannels } : {}),
+        scheduledResumes: parsed.scheduledResumes ?? {},
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
@@ -247,9 +261,45 @@ export class StateStore implements EventCursorStore {
   }
 
   async unbindThread(discordThreadId: string): Promise<void> {
-    if (!this.state.threads[discordThreadId]) return;
-    delete this.state.threads[discordThreadId];
+    let changed = false;
+    if (this.state.threads[discordThreadId]) {
+      delete this.state.threads[discordThreadId];
+      changed = true;
+    }
+    if (this.state.scheduledResumes?.[discordThreadId]) {
+      delete this.state.scheduledResumes[discordThreadId];
+      changed = true;
+    }
+    if (!changed) return;
     await this.persist();
+  }
+
+  getScheduledResume(discordThreadId: string): ScheduledResume | undefined {
+    return this.state.scheduledResumes?.[discordThreadId];
+  }
+
+  listScheduledResumes(): ScheduledResume[] {
+    return Object.values(this.state.scheduledResumes ?? {});
+  }
+
+  async setScheduledResume(
+    resume: Omit<ScheduledResume, "createdAt">,
+  ): Promise<ScheduledResume> {
+    const record: ScheduledResume = {
+      ...resume,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.scheduledResumes ??= {};
+    this.state.scheduledResumes[resume.discordThreadId] = record;
+    await this.persist();
+    return record;
+  }
+
+  async deleteScheduledResume(discordThreadId: string): Promise<boolean> {
+    if (!this.state.scheduledResumes?.[discordThreadId]) return false;
+    delete this.state.scheduledResumes[discordThreadId];
+    await this.persist();
+    return true;
   }
 
   getChannelProject(discordChannelId: string): ChannelProjectBinding | undefined {

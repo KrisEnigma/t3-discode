@@ -4,7 +4,10 @@ import { buildSlashCommands } from "../discord/commands.js";
 
 async function main(): Promise<void> {
   const config = loadBotConfig();
-  const commands = buildSlashCommands({ usageEnabled: config.usageEnabled });
+  const commands = buildSlashCommands({
+    usageEnabled: config.usageEnabled,
+    updateEnabled: Boolean(config.updateCommand),
+  });
   const rest = new REST({ version: "10" }).setToken(config.discordToken);
 
   console.log(

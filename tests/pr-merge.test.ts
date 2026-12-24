@@ -103,9 +103,9 @@ describe("/pr", () => {
 describe("/help", () => {
   it("fits in one message and only names commands that exist", () => {
     for (const usageEnabled of [false, true]) {
-      const text = buildHelpText({ usageEnabled });
+      const text = buildHelpText({ usageEnabled, updateEnabled: usageEnabled });
       expect(text.length).toBeLessThan(2000);
-      const names = buildSlashCommands({ usageEnabled }).map((command) => command.name);
+      const names = buildSlashCommands({ usageEnabled, updateEnabled: usageEnabled }).map((command) => command.name);
       for (const [, name] of text.matchAll(/`\/([a-z]+)/g)) expect(names).toContain(name);
     }
   });

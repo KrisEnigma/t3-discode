@@ -9,6 +9,8 @@ import { MERGE_METHODS } from "./pr-merge.js";
 export interface SlashCommandOptions {
   /** Registers the experimental /usage command (USAGE_ENABLED). */
   usageEnabled?: boolean;
+  /** Registers /update (UPDATE_COMMAND). */
+  updateEnabled?: boolean;
 }
 
 export function buildSlashCommands(
@@ -365,6 +367,28 @@ export function buildSlashCommands(
         .setRequired(false),
     );
 
+  const resumeCmd = new SlashCommandBuilder()
+    .setName("resume")
+    .setDescription("Schedule this thread to resume automatically after usage limits reset (or at a set time)")
+    .addStringOption((opt) =>
+      opt
+        .setName("when")
+        .setDescription("Omit to auto-detect limit reset, or pass e.g. 4h26m, 30m, 20:25, 8:25pm")
+        .setRequired(false),
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("prompt")
+        .setDescription("Optional prompt to send when resuming (defaults to continuing where the agent stopped)")
+        .setRequired(false),
+    )
+    .addBooleanOption((opt) =>
+      opt
+        .setName("cancel")
+        .setDescription("Cancel a pending scheduled resume for this thread")
+        .setRequired(false),
+    );
+
   const deleteCmd = new SlashCommandBuilder()
     .setName("delete")
     .setDescription("Archive the T3 Code thread and permanently delete this Discord thread");
@@ -711,6 +735,13 @@ export function buildSlashCommands(
     .setName("help")
     .setDescription("How to use this bot");
 
+  const updateCmd = new SlashCommandBuilder()
+    .setName("update")
+    .setDescription("Update T3 Code and the providers on your machines")
+    .addBooleanOption((opt) =>
+      opt.setName("check").setDescription("Only show the current versions").setRequired(false),
+    );
+
   return [
     helpCmd.toJSON(),
     envsCmd.toJSON(),
@@ -732,6 +763,7 @@ export function buildSlashCommands(
     doneCmd.toJSON(),
     secretCmd.toJSON(),
     queueCmd.toJSON(),
+    resumeCmd.toJSON(),
     deleteCmd.toJSON(),
     renameCmd.toJSON(),
     syncCmd.toJSON(),
@@ -739,5 +771,6 @@ export function buildSlashCommands(
     forkCmd.toJSON(),
     schedulesCmd.toJSON(),
     prCmd.toJSON(),
+    ...(options.updateEnabled ? [updateCmd.toJSON()] : []),
   ];
 }

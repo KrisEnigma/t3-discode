@@ -83,6 +83,7 @@ Fill in the four `DISCORD_*` values. [`.env.example`](.env.example) describes ev
 | `VOICE_TRANSCRIBE_PROVIDER` | `auto` | `auto`, `scribe`, `whisper` or `off` |
 | `VOICE_TRANSCRIBE_LANGUAGE` | detect | Language code such as `eng` or `deu` |
 | `WHISPER_PYTHON` | none | Python for local transcription |
+| `UPDATE_COMMAND` | none | Script run by `/update`; it gets `check` as its argument to only print versions |
 | `USAGE_ENABLED` | `false` | Experimental `/usage` command |
 
 ### 3. Pair with T3 Code
@@ -144,6 +145,7 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 | `/fork` | Fork the current thread |
 | `/send` | Send a prompt, optionally queueing or steering |
 | `/queue` | Queue a message, or manage queued ones |
+| `/resume` | Schedule this thread to auto-resume after usage limits reset (auto-detected) or at a given time |
 | `/status` | Show thread status |
 | `/stop` | Interrupt the active turn |
 | `/models` | List models, or switch this thread's model and effort |
@@ -157,6 +159,7 @@ Any other process manager works too; run `node dist/index.js` from the repositor
 | `/mcps` | List configured MCP servers |
 | `/ops` | Set the dashboard and inbox channels |
 | `/usage` | Experimental, off by default; see below |
+| `/update` | Run your own update script after you confirm, or `check:true` for versions. Only with `UPDATE_COMMAND` set |
 
 ## Secrets
 

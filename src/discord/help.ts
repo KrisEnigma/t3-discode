@@ -1,5 +1,5 @@
 /** Text of `/help`. Kept short: the README has the full command list. */
-export function buildHelpText(options: { usageEnabled?: boolean } = {}): string {
+export function buildHelpText(options: { usageEnabled?: boolean; updateEnabled?: boolean } = {}): string {
   return [
     "## T3 Discode",
     "Each Discord thread is a T3 Code thread. Write in it to talk to the agent.",
@@ -11,7 +11,7 @@ export function buildHelpText(options: { usageEnabled?: boolean } = {}): string 
     "",
     "**In a thread**",
     "- Write a message, or send files or a voice note. While the agent is working, a message reaches it right away",
-    "- `/queue` saves a message for the next turn",
+    "- `/queue` saves a message for the next turn, `/resume` auto-resumes after usage limits reset",
     "- `/stop` interrupts, `/status` shows what is going on",
     "- `/models` changes model or effort, `/fork` continues in a copy",
     "- `/secret` hands over a password or key through a private form",
@@ -24,6 +24,7 @@ export function buildHelpText(options: { usageEnabled?: boolean } = {}): string 
     "- `/project` creates or clones a project, `/envs` lists your machines",
     "- `/schedules` manages scheduled tasks, `/ops` sets the dashboard and inbox channels",
     ...(options.usageEnabled ? ["- `/usage` shows your rate limits and token use"] : []),
+    ...(options.updateEnabled ? ["- `/update` updates T3 Code and the providers"] : []),
     "",
     "-# Permission approvals can only be granted in T3 Code. All commands: <https://github.com/KrisEnigma/t3-discode#commands>",
   ].join("\n");

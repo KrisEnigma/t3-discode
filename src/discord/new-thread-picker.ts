@@ -56,11 +56,15 @@ export const PICKER_CUSTOM_ID_PREFIX = {
   queueCancel: "t3_q_cancel:",
   prMerge: "t3_pr_merge:",
   prMergeCancel: "t3_pr_mcancel:",
+  update: "t3_update:",
   // Mobile-friendly thread action buttons
   threadDone: "t3_th_done:",
   threadModels: "t3_th_models:",
   threadQueue: "t3_th_queue:",
   threadQueueSubmit: "t3_th_qsub:",
+  threadResume: "t3_th_res:",
+  threadResumeCancel: "t3_th_rcan:",
+  threadResumeSubmit: "t3_th_rsub:",
   // Live OPS dashboard refresh button
   dashboardRefresh: "t3_dash_ref",
   // Scheduled task quick action buttons
@@ -850,6 +854,67 @@ export function buildCompletedTurnActionRow(
       .setEmoji("📥")
       .setStyle(ButtonStyle.Secondary),
   );
+}
+
+export function buildUsageLimitActionRow(
+  discordThreadId: string,
+  hasDetectedReset: boolean,
+): ActionRowBuilder<MessageActionRowComponentBuilder> {
+  return new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.threadResume}${discordThreadId}`)
+      .setLabel(hasDetectedReset ? "Resume at reset" : "Resume later…")
+      .setEmoji("⏰")
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.threadModels}${discordThreadId}`)
+      .setLabel("Model")
+      .setEmoji("🤖")
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.threadDone}${discordThreadId}`)
+      .setLabel("Done")
+      .setEmoji("✅")
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
+export function buildScheduledResumeCancelRow(
+  discordThreadId: string,
+): ActionRowBuilder<MessageActionRowComponentBuilder> {
+  return new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.threadResumeCancel}${discordThreadId}`)
+      .setLabel("Cancel Auto-Resume")
+      .setEmoji("✖️")
+      .setStyle(ButtonStyle.Danger),
+  );
+}
+
+export function buildResumeLaterModal(discordThreadId: string): ModalBuilder {
+  const whenInput = new TextInputBuilder()
+    .setCustomId("when")
+    .setLabel("When to resume (duration or time)")
+    .setPlaceholder("e.g. 4h26m, 45m, 20:25, 8:25pm")
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(64);
+
+  const promptInput = new TextInputBuilder()
+    .setCustomId("prompt")
+    .setLabel("Prompt to send (optional)")
+    .setPlaceholder("Leave blank to continue where the agent & subagents stopped")
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(false)
+    .setMaxLength(4000);
+
+  return new ModalBuilder()
+    .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.threadResumeSubmit}${discordThreadId}`)
+    .setTitle("Schedule Auto-Resume")
+    .addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(whenInput),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(promptInput),
+    );
 }
 
 export function buildQuickQueueModal(discordThreadId: string): ModalBuilder {

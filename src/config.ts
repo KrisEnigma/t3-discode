@@ -43,6 +43,7 @@ const BotEnvSchema = BaseEnvSchema.extend({
     "TIMEZONE must be a valid IANA time zone (e.g. Europe/Berlin)",
   ),
   REMOTE_FILE_SSH: OptionalNonEmptyString,
+  UPDATE_COMMAND: OptionalNonEmptyString,
   LOCAL_ENV_LABEL: OptionalNonEmptyString.pipe(z.string().trim().max(40).optional()),
   USAGE_ENABLED: z.preprocess(
     (value) => (typeof value === "string" ? value.trim().toLowerCase() : value),
@@ -99,6 +100,8 @@ export interface BotConfig extends McpConfig {
   /** SSH routes for reading media that lives on linked environments. */
   remoteFileHosts?: RemoteFileHosts;
   usageEnabled: boolean;
+  /** Script run by /update. Undefined means there is no /update command. */
+  updateCommand?: string;
 }
 
 function parseEnv<T extends z.ZodType>(schema: T, env: NodeJS.ProcessEnv): z.output<T> {
@@ -156,5 +159,6 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     timeZone: parsed.TIMEZONE ?? systemTimeZone(),
     localEnvLabel: parsed.LOCAL_ENV_LABEL,
     usageEnabled: parsed.USAGE_ENABLED,
+    updateCommand: parsed.UPDATE_COMMAND ? path.resolve(expandHome(parsed.UPDATE_COMMAND)) : undefined,
   };
 }
