@@ -1,10 +1,18 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { Collection, MessageFlags, type Attachment } from "discord.js";
 import { describe, expect, it } from "vitest";
-import { formatExternalUserMessageForDiscord } from "../src/discord/bridge.js";
+import {
+  buildLongReportAttachment,
+  formatExternalUserMessageForDiscord,
+} from "../src/discord/bridge.js";
 import {
   extractDiscordMessagePayload,
+  formatDiscordReplyContext,
   type ForwardedSnapshotLike,
 } from "../src/discord/forwarded-message.js";
+import { StateStore } from "../src/state/store.js";
 
 function makeAttachment(id: string, name: string): Attachment {
   return {
@@ -140,5 +148,102 @@ describe("formatExternalUserMessageForDiscord", () => {
       "dale",
     );
     expect(out).toBe("💬 **You (from T3 Code):**\n> dale");
+  });
+});
+
+describe("formatDiscordReplyContext and forwarded jump link", () => {
+  it("includes Discord jump link in forwarded message header when reference is present", () => {
+    const snapshots = new Collection<string, ForwardedSnapshotLike>();
+    snapshots.set("s1", {
+      content: "Important bug details",
+      attachments: new Collection(),
+    });
+    const payload = extractDiscordMessagePayload({
+      content: "",
+      attachments: new Collection(),
+      flags: makeFlags(0) as never,
+      reference: { guildId: "111", channelId: "222", messageId: "333" },
+      messageSnapshots: snapshots,
+    });
+    expect(payload.forwardedText).toBe(
+      "[Forwarded Discord message (https://discord.com/channels/111/222/333)]\nImportant bug details",
+    );
+  });
+
+  it("quotes replied-to assistant messages without re-attaching bot files", () => {
+    const botAtt = makeAttachment("bot-img", "chart.png");
+    const ctx = formatDiscordReplyContext({
+      author: { username: "KrisBot", bot: true },
+      content: "Option 1: keep SQLite\nOption 2: move to JSON",
+      attachments: new Collection([["bot-img", botAtt]]),
+    });
+    expect(ctx.replyBlock).toContain("[Replying to assistant]");
+    expect(ctx.replyBlock).toContain("> Option 1: keep SQLite");
+    expect(ctx.attachments).toHaveLength(0);
+  });
+
+  it("quotes replied-to human messages and keeps their attachments", () => {
+    const userAtt = makeAttachment("u-img", "bug.png");
+    const ctx = formatDiscordReplyContext({
+      author: { username: "krisenigma", globalName: "Kris", bot: false },
+      content: "Here is the broken layout",
+      attachments: new Collection([["u-img", userAtt]]),
+    });
+    expect(ctx.replyBlock).toContain("[Replying to Kris]");
+    expect(ctx.replyBlock).toContain("> Here is the broken layout");
+    expect(ctx.attachments).toHaveLength(1);
+  });
+});
+
+describe("buildLongReportAttachment", () => {
+  it("leaves normal replies inline and converts >6000-char reports to preview + .md file", () => {
+    expect(buildLongReportAttachment("Short reply")).toBeUndefined();
+
+    const longBody = `# Audit Report v1.4\n\n${"Paragraph line with details.\n\n".repeat(300)}`;
+    const result = buildLongReportAttachment(longBody);
+    expect(result).toBeDefined();
+    expect(result?.fileName).toBe("audit-report-v1-4.md");
+    expect(result?.preview.length).toBeLessThan(1800);
+    expect(result?.preview).toContain("Full report attached as `audit-report-v1-4.md`");
+    expect(result?.buffer.toString("utf8")).toBe(longBody.trim());
+  });
+});
+
+describe("StateStore persisted button refs", () => {
+  it("persists subagentInspectRefs and pendingQuestionDrafts across reloads", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "t3-discode-buttons-"));
+    const stateFile = path.join(dir, "state.json");
+    try {
+      const store = new StateStore(stateFile);
+      await store.load();
+      await store.setSubagentInspectRef("hash-1", {
+        childThreadId: "child-1",
+        parentDiscordChannelId: "chan-1",
+        parentDiscordThreadId: "thread-1",
+        taskDescription: "Run tests",
+      });
+      await store.setPendingQuestionDraft({
+        id: "q-1",
+        userId: "u-1",
+        discordThreadId: "thread-1",
+        t3ThreadId: "t3-1",
+        requestId: "req-1",
+        questionId: "q0",
+        options: [{ label: "Yes", value: "yes" }],
+        createdAt: 1234567890,
+      });
+
+      const reloaded = new StateStore(stateFile);
+      await reloaded.load();
+      expect(reloaded.listSubagentInspectRefs()).toHaveLength(1);
+      expect(reloaded.listSubagentInspectRefs()[0]?.[1].childThreadId).toBe("child-1");
+      expect(reloaded.listPendingQuestionDrafts()).toHaveLength(1);
+      expect(reloaded.listPendingQuestionDrafts()[0]?.id).toBe("q-1");
+
+      await reloaded.deletePendingQuestionDraft("q-1");
+      expect(reloaded.listPendingQuestionDrafts()).toHaveLength(0);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

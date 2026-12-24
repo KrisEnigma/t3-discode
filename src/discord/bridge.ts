@@ -41,6 +41,7 @@ import {
   GatewayIntentBits,
   MessageFlags,
   MessageType,
+  Partials,
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
   type AutocompleteInteraction,
@@ -50,10 +51,14 @@ import {
   type ForumChannel,
   type Message,
   type MessageActionRowComponentBuilder,
+  type MessageReaction,
   type ModalSubmitInteraction,
+  type PartialMessageReaction,
+  type PartialUser,
   type StringSelectMenuInteraction,
   type TextChannel,
   type ThreadChannel,
+  type User,
 } from "discord.js";
 import type { BotConfig } from "../config.js";
 import type { Logger } from "../logger.js";
@@ -76,7 +81,10 @@ import {
   formatDiscordTimestamp,
   parseResumeWhenInput,
 } from "./auto-resume.js";
-import { extractDiscordMessagePayload } from "./forwarded-message.js";
+import {
+  extractDiscordMessagePayload,
+  formatDiscordReplyContext,
+} from "./forwarded-message.js";
 import {
   KNOWN_BUILTIN_SLASH_COMMANDS,
   discoverCustomCommands,
@@ -887,6 +895,50 @@ export function formatExternalUserMessageForDiscord(
   if (fromMcp) return undefined;
 
   return `💬 **You (from T3 Code):**\n> ${trimmed}`;
+}
+
+export const LONG_REPORT_THRESHOLD_CHARS = 6000;
+
+/**
+ * When a single assistant reply exceeds `maxInlineChars`, turns it into a clean
+ * preview plus an attached `.md` file so long audits/reports don't flood Discord.
+ */
+export function buildLongReportAttachment(
+  text: string,
+  maxInlineChars = LONG_REPORT_THRESHOLD_CHARS,
+  previewChars = 1400,
+): { preview: string; fileName: string; buffer: Buffer } | undefined {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxInlineChars) return undefined;
+
+  const headingMatch = /^#{1,3}\s+(.+)$/m.exec(trimmed);
+  const rawSlug = (headingMatch?.[1] ?? "report")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  const fileName = `${rawSlug || "report"}.md`;
+
+  let cut = trimmed.slice(0, previewChars);
+  const paraBreak = cut.lastIndexOf("\n\n");
+  if (paraBreak >= previewChars * 0.5) {
+    cut = cut.slice(0, paraBreak);
+  } else {
+    const lineBreak = cut.lastIndexOf("\n");
+    if (lineBreak >= previewChars * 0.6) {
+      cut = cut.slice(0, lineBreak);
+    }
+  }
+  // Close an unclosed fenced code block if we sliced inside one
+  const fenceCount = (cut.match(/^```/gm) ?? []).length;
+  const closingFence = fenceCount % 2 === 1 ? "\n```" : "";
+
+  const preview = `${cut.trimEnd()}${closingFence}\n\n-# 📄 Full report attached as \`${fileName}\` (${trimmed.length.toLocaleString()} chars)`;
+  return {
+    preview,
+    fileName,
+    buffer: Buffer.from(trimmed, "utf8"),
+  };
 }
 
 export function formatQueuedTurnStartBanner(promptText: string, maxLen = 800): string {
@@ -1852,12 +1904,22 @@ export class DiscordT3Bridge {
       });
     });
 
+    // Hydrate persisted button stores so Question & Inspect Subagent buttons survive restarts
+    for (const [hash, entry] of this.store.listSubagentInspectRefs?.() ?? []) {
+      this.subagentInspectRefs.set(hash, entry);
+    }
+    for (const draft of this.store.listPendingQuestionDrafts?.() ?? []) {
+      this.pendingQuestionDrafts.set(draft.id, draft);
+    }
+
     this.client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.MessageContent,
       ],
+      partials: [Partials.Message, Partials.Reaction, Partials.User],
     });
 
     this.client.once(Events.ClientReady, (readyClient) => {
@@ -1887,6 +1949,10 @@ export class DiscordT3Bridge {
 
     this.client.on(Events.MessageCreate, (message) => {
       void this.handleMessageCreate(message);
+    });
+
+    this.client.on(Events.MessageReactionAdd, (reaction, user) => {
+      void this.handleMessageReactionAdd(reaction, user);
     });
   }
 
@@ -2959,6 +3025,22 @@ export class DiscordT3Bridge {
       return sent as Message | undefined;
     }
 
+    // Long text-only replies (>6,000 chars) arrive as a clean preview + attached `.md` file
+    if (validFiles.length === 0) {
+      const longReport = buildLongReportAttachment(cleanedText);
+      if (longReport) {
+        const previewText = workedHeader ? `${workedHeader}\n${longReport.preview}` : longReport.preview;
+        const sent = await channel.send({
+          content: previewText.slice(0, 2000),
+          files: [new AttachmentBuilder(longReport.buffer, { name: longReport.fileName })],
+          ...(components && components.length > 0 ? { components } : {}),
+          ...(suppressNotifications ? { flags: MessageFlags.SuppressNotifications } : {}),
+          ...replyOpts,
+        });
+        return sent as Message | undefined;
+      }
+    }
+
     const sectionChunkGroups: string[][] = [];
     for (let sIdx = 0; sIdx < sections.length; sIdx++) {
       const rawSection =
@@ -3052,14 +3134,16 @@ export class DiscordT3Bridge {
       .update(`${binding.environmentId ?? "local"}:${childThreadId}`)
       .digest("hex")
       .slice(0, 16);
-    this.subagentInspectRefs.set(hash, {
+    const entry = {
       childThreadId,
       environmentId: binding.environmentId,
       environmentLabel: binding.environmentLabel,
       parentDiscordChannelId: binding.discordChannelId,
       parentDiscordThreadId: binding.discordThreadId,
       taskDescription,
-    });
+    };
+    this.subagentInspectRefs.set(hash, entry);
+    void this.store.setSubagentInspectRef?.(hash, entry)?.catch(() => undefined);
     if (this.subagentInspectRefs.size > 500) {
       const oldest = this.subagentInspectRefs.keys().next().value;
       if (oldest) this.subagentInspectRefs.delete(oldest);
@@ -3348,6 +3432,7 @@ export class DiscordT3Bridge {
             createdAt: Date.now(),
           };
           this.pendingQuestionDrafts.set(qDraft.id, qDraft);
+          void this.store.setPendingQuestionDraft?.(qDraft)?.catch(() => undefined);
           this.activePendingQuestions.set(binding.t3ThreadId, {
             requestId: actualReqId,
             questionId,
@@ -4714,10 +4799,22 @@ export class DiscordT3Bridge {
     }
 
     const payload = extractDiscordMessagePayload(message);
-    const combinedContent = [payload.directContent, payload.forwardedText]
+    let replyBlock = "";
+    let replyAttachments: Attachment[] = [];
+    if (message.type === MessageType.Reply && !payload.forwardedText) {
+      const referenced = await message.fetchReference().catch(() => undefined);
+      if (referenced) {
+        const replyCtx = formatDiscordReplyContext(referenced);
+        replyBlock = replyCtx.replyBlock;
+        if (payload.attachments.length === 0) {
+          replyAttachments = replyCtx.attachments;
+        }
+      }
+    }
+    const combinedContent = [replyBlock, payload.directContent, payload.forwardedText]
       .filter(Boolean)
       .join("\n\n");
-    const attachmentList = payload.attachments;
+    const attachmentList = [...payload.attachments, ...replyAttachments];
     if (!combinedContent && attachmentList.length === 0) return;
 
     try {
@@ -4817,6 +4914,46 @@ export class DiscordT3Bridge {
     }
   }
 
+  private async handleMessageReactionAdd(
+    reaction: MessageReaction | PartialMessageReaction,
+    user: User | PartialUser,
+  ): Promise<void> {
+    if (user.bot) return;
+    if (reaction.emoji.name !== "🛑") return;
+
+    try {
+      const fullReaction = reaction.partial ? await reaction.fetch() : reaction;
+      const message = fullReaction.message.partial
+        ? await fullReaction.message.fetch()
+        : fullReaction.message;
+
+      const access = checkDiscordAccess(this.config, message.guildId, user.id);
+      if (!access.allowed) return;
+      if (!message.channel.isThread()) return;
+
+      const binding = this.store.getThreadByDiscordId(message.channel.id);
+      if (!binding) return;
+
+      await this.t3.interruptThread(
+        binding.t3ThreadId,
+        "Interrupted via Discord 🛑 reaction",
+        binding.environmentId,
+      );
+      await message.react("⏹️").catch(() => undefined);
+      await message.channel
+        .send({
+          content: "⛔ Stop requested via 🛑 reaction.",
+          flags: MessageFlags.SuppressNotifications,
+          allowedMentions: { parse: [] },
+        })
+        .catch(() => undefined);
+    } catch (err) {
+      this.logger.debug("Failed to handle 🛑 reaction stop", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   private async handleMessageCreate(message: Message): Promise<void> {
     if (message.author.bot) return;
 
@@ -4840,10 +4977,22 @@ export class DiscordT3Bridge {
     }
 
     const payload = extractDiscordMessagePayload(message);
-    const combinedContent = [payload.directContent, payload.forwardedText]
+    let replyBlock = "";
+    let replyAttachments: Attachment[] = [];
+    if (message.type === MessageType.Reply && !payload.forwardedText) {
+      const referenced = await message.fetchReference().catch(() => undefined);
+      if (referenced) {
+        const replyCtx = formatDiscordReplyContext(referenced);
+        replyBlock = replyCtx.replyBlock;
+        if (payload.attachments.length === 0) {
+          replyAttachments = replyCtx.attachments;
+        }
+      }
+    }
+    const combinedContent = [replyBlock, payload.directContent, payload.forwardedText]
       .filter(Boolean)
       .join("\n\n");
-    const attachmentList = payload.attachments;
+    const attachmentList = [...payload.attachments, ...replyAttachments];
     if (!combinedContent && attachmentList.length === 0) return;
 
     try {
@@ -4926,6 +5075,7 @@ export class DiscordT3Bridge {
         this.activePendingQuestions.delete(binding.t3ThreadId);
         if (activeQuestion.draftId) {
           this.pendingQuestionDrafts.delete(activeQuestion.draftId);
+          void this.store.deletePendingQuestionDraft?.(activeQuestion.draftId)?.catch(() => undefined);
         }
         try {
           await this.t3.respondPendingRequest(
@@ -6127,6 +6277,7 @@ export class DiscordT3Bridge {
         return;
       }
       this.pendingQuestionDrafts.delete(qDraft.id);
+      void this.store.deletePendingQuestionDraft?.(qDraft.id)?.catch(() => undefined);
       this.activePendingQuestions.delete(qDraft.t3ThreadId);
       await interaction.deferUpdate();
       try {

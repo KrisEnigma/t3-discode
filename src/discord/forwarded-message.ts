@@ -113,12 +113,28 @@ function extractSnapshotText(snapshot: ForwardedSnapshotLike): string {
   return sections.join("\n\n").trim();
 }
 
+export interface MessageReferenceLike {
+  guildId?: string | null;
+  channelId?: string | null;
+  messageId?: string | null;
+}
+
+/**
+ * Builds a Discord jump URL from a message reference when guild/channel/message IDs are present.
+ */
+export function buildDiscordJumpUrl(ref?: MessageReferenceLike | null): string | undefined {
+  if (!ref?.channelId || !ref?.messageId) return undefined;
+  const guildSegment = ref.guildId || "@me";
+  return `https://discord.com/channels/${guildSegment}/${ref.channelId}/${ref.messageId}`;
+}
+
 /**
  * Extracts direct content/attachments plus any Discord forwarded message snapshots
  * (`message.messageSnapshots`) into a unified payload ready for T3 Code.
  */
 export function extractDiscordMessagePayload(
   message: Pick<Message, "content" | "attachments" | "flags"> & {
+    reference?: MessageReferenceLike | null;
     messageSnapshots?: { values(): Iterable<ForwardedSnapshotLike> } | Iterable<ForwardedSnapshotLike>;
   },
 ): ExtractedMessageContent {
@@ -159,11 +175,14 @@ export function extractDiscordMessagePayload(
     }
   }
 
+  const jumpUrl = snapshotTexts.length > 0 ? buildDiscordJumpUrl(message.reference) : undefined;
+  const sourceSuffix = jumpUrl ? ` (${jumpUrl})` : "";
+
   let forwardedText = "";
   if (snapshotTexts.length === 1) {
-    forwardedText = `[Forwarded Discord message]\n${snapshotTexts[0]}`;
+    forwardedText = `[Forwarded Discord message${sourceSuffix}]\n${snapshotTexts[0]}`;
   } else if (snapshotTexts.length > 1) {
-    forwardedText = `[Forwarded Discord messages]\n${snapshotTexts.join("\n\n---\n\n")}`;
+    forwardedText = `[Forwarded Discord messages${sourceSuffix}]\n${snapshotTexts.join("\n\n---\n\n")}`;
   }
 
   return {
@@ -171,5 +190,74 @@ export function extractDiscordMessagePayload(
     forwardedText,
     attachments,
     isVoiceMessage,
+  };
+}
+
+export interface ReplyContextResult {
+  /** Quoted context block to prepend before the user's reply, or empty string if nothing extractable. */
+  replyBlock: string;
+  /** Attachments on the replied-to message (only populated for non-bot messages). */
+  attachments: Attachment[];
+}
+
+/**
+ * Formats a Discord `referenced_message` (from a native Reply) into a concise quoted
+ * context block so the agent knows exactly which earlier message the user replied to.
+ */
+export function formatDiscordReplyContext(
+  referenced: {
+    author?: { username?: string; globalName?: string | null; bot?: boolean } | null;
+    content?: string | null;
+    attachments?: ForwardedSnapshotLike["attachments"];
+    embeds?: ForwardedSnapshotLike["embeds"];
+    components?: ForwardedSnapshotLike["components"];
+    flags?: ForwardedSnapshotLike["flags"];
+    messageSnapshots?: { values(): Iterable<ForwardedSnapshotLike> } | Iterable<ForwardedSnapshotLike>;
+  },
+  maxChars = 2000,
+): ReplyContextResult {
+  const extracted = extractDiscordMessagePayload({
+    content: referenced.content ?? "",
+    attachments: (referenced.attachments ?? []) as never,
+    flags: (referenced.flags ?? 0) as never,
+    messageSnapshots: referenced.messageSnapshots,
+  });
+
+  // Also pull text from embeds / V2 components directly on the referenced message (e.g. bot replies)
+  const extraFromRef = extractSnapshotText({
+    content: "",
+    embeds: referenced.embeds,
+    components: referenced.components,
+  });
+
+  const rawBody = [extracted.directContent, extraFromRef, extracted.forwardedText]
+    .filter(Boolean)
+    .join("\n\n")
+    .trim();
+
+  const isBot = Boolean(referenced.author?.bot);
+  const authorLabel = isBot
+    ? "assistant"
+    : referenced.author?.globalName?.trim() || referenced.author?.username?.trim() || "user";
+
+  const attNames = extracted.attachments.map((a) => a.name || "attachment");
+  if (!rawBody && attNames.length === 0) {
+    return { replyBlock: "", attachments: [] };
+  }
+
+  const clipped =
+    rawBody.length > maxChars ? `${rawBody.slice(0, maxChars).trimEnd()}…` : rawBody;
+  const quotedLines = clipped
+    ? clipped
+        .split(/\r?\n/)
+        .map((line) => `> ${line}`)
+        .join("\n")
+    : "";
+  const attNote =
+    attNames.length > 0 ? `\n> [Attachments: ${attNames.join(", ")}]` : "";
+
+  return {
+    replyBlock: `[Replying to ${authorLabel}]\n${quotedLines}${attNote}`.trim(),
+    attachments: isBot ? [] : extracted.attachments,
   };
 }

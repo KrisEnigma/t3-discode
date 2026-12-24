@@ -81,6 +81,27 @@ export interface ScheduledResume {
   createdAt: string;
 }
 
+export interface PersistedSubagentInspectRef {
+  childThreadId: string;
+  environmentId?: string;
+  environmentLabel?: string;
+  parentDiscordChannelId: string;
+  parentDiscordThreadId: string;
+  taskDescription?: string;
+}
+
+export interface PersistedPendingQuestionDraft {
+  id: string;
+  userId: string;
+  discordThreadId: string;
+  t3ThreadId: string;
+  environmentId?: string;
+  requestId: string;
+  questionId: string;
+  options: Array<{ label: string; value: string }>;
+  createdAt: number;
+}
+
 export interface PersistedState {
   version: 1;
   threads: Record<string, ThreadBinding>; // keyed by discordThreadId
@@ -90,6 +111,8 @@ export interface PersistedState {
   userPreferences: Record<string, UserModelPreference>; // keyed by discordUserId
   opsChannels?: OpsChannelsConfig;
   scheduledResumes?: Record<string, ScheduledResume>; // keyed by discordThreadId
+  subagentInspectRefs?: Record<string, PersistedSubagentInspectRef>;
+  pendingQuestionDrafts?: Record<string, PersistedPendingQuestionDraft>;
 }
 
 const EMPTY_STATE: PersistedState = {
@@ -100,6 +123,8 @@ const EMPTY_STATE: PersistedState = {
   eventCursors: {},
   userPreferences: {},
   scheduledResumes: {},
+  subagentInspectRefs: {},
+  pendingQuestionDrafts: {},
 };
 
 export class StateStore implements EventCursorStore {
@@ -121,6 +146,8 @@ export class StateStore implements EventCursorStore {
         userPreferences: parsed.userPreferences ?? {},
         ...(parsed.opsChannels ? { opsChannels: parsed.opsChannels } : {}),
         scheduledResumes: parsed.scheduledResumes ?? {},
+        subagentInspectRefs: parsed.subagentInspectRefs ?? {},
+        pendingQuestionDrafts: parsed.pendingQuestionDrafts ?? {},
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
@@ -300,6 +327,51 @@ export class StateStore implements EventCursorStore {
     delete this.state.scheduledResumes[discordThreadId];
     await this.persist();
     return true;
+  }
+
+  listSubagentInspectRefs(): Array<[string, PersistedSubagentInspectRef]> {
+    return Object.entries(this.state.subagentInspectRefs ?? {});
+  }
+
+  async setSubagentInspectRef(
+    hash: string,
+    entry: PersistedSubagentInspectRef,
+    maxEntries = 300,
+  ): Promise<void> {
+    this.state.subagentInspectRefs ??= {};
+    this.state.subagentInspectRefs[hash] = entry;
+    const keys = Object.keys(this.state.subagentInspectRefs);
+    if (keys.length > maxEntries) {
+      for (const old of keys.slice(0, keys.length - maxEntries)) {
+        delete this.state.subagentInspectRefs[old];
+      }
+    }
+    await this.persist();
+  }
+
+  listPendingQuestionDrafts(): PersistedPendingQuestionDraft[] {
+    return Object.values(this.state.pendingQuestionDrafts ?? {});
+  }
+
+  async setPendingQuestionDraft(
+    draft: PersistedPendingQuestionDraft,
+    maxEntries = 200,
+  ): Promise<void> {
+    this.state.pendingQuestionDrafts ??= {};
+    this.state.pendingQuestionDrafts[draft.id] = draft;
+    const keys = Object.keys(this.state.pendingQuestionDrafts);
+    if (keys.length > maxEntries) {
+      for (const old of keys.slice(0, keys.length - maxEntries)) {
+        delete this.state.pendingQuestionDrafts[old];
+      }
+    }
+    await this.persist();
+  }
+
+  async deletePendingQuestionDraft(draftId: string): Promise<void> {
+    if (!this.state.pendingQuestionDrafts?.[draftId]) return;
+    delete this.state.pendingQuestionDrafts[draftId];
+    await this.persist();
   }
 
   getChannelProject(discordChannelId: string): ChannelProjectBinding | undefined {
