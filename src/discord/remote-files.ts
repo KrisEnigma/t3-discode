@@ -1,4 +1,7 @@
 import { execFile, spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -83,7 +86,7 @@ export function buildSecretWriteCommands(fileName: string): { posix: string; win
   };
 }
 
-function runSshWithInput(args: string[], input: string, timeout = 30_000): Promise<string> {
+function runSshWithInput(args: string[], input: string | Uint8Array, timeout = 30_000): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "ignore"], timeout });
     let out = "";
@@ -112,39 +115,78 @@ export async function writeRemoteSecret(
   }
 }
 
-/** Commands that decode base64 from stdin into a private upload folder and print the path. */
-export function buildUploadWriteCommands(fileName: string): { posix: string; windows: string } {
+/** Commands used to save an upload in a private folder on the last hop. */
+export function buildUploadWriteCommands(fileName: string): {
+  probe: string;
+  posix: string;
+  windows: string;
+} {
   if (!/^[A-Za-z0-9._-]+$/.test(fileName)) throw new Error("Unsafe upload file name");
-  const posix = `umask 077; d="$HOME/.t3-discode/uploads"; mkdir -p "$d" && base64 -d > "$d/${fileName}" && printf %s "$d/${fileName}"`;
+  const dir = `umask 077; d="$HOME/.t3-discode/uploads"; mkdir -p "$d"`;
+  // Through `sh -c`, so a Windows shell fails cleanly instead of half-running it.
+  const probe = `sh -c ${shellQuote(`${dir} && echo ok`)}`;
+  const posix = `sh -c ${shellQuote(`${dir} && base64 -d > "$d/${fileName}" && printf %s "$d/${fileName}"`)}`;
   const script = [
     "$ErrorActionPreference='Stop'",
     "$ProgressPreference='SilentlyContinue'",
     "$d=Join-Path $env:USERPROFILE '.t3-discode\\uploads'",
     "New-Item -ItemType Directory -Force -Path $d | Out-Null",
-    `$p=Join-Path $d '${fileName}'`,
-    "[IO.File]::WriteAllBytes($p,[Convert]::FromBase64String([Console]::In.ReadToEnd()))",
-    "[Console]::Out.Write($p)",
+    `[Console]::Out.Write((Join-Path $d '${fileName}'))`,
   ].join(";");
   const encoded = Buffer.from(script, "utf16le").toString("base64");
-  return {
-    posix: `sh -c ${shellQuote(posix)}`,
-    windows: `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`,
-  };
+  return { probe, posix, windows: `powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}` };
 }
 
-/** Copies a file to a linked machine and returns its path there. */
+/** Command for the hop before a Windows target: stage stdin in a temp file, then `scp` it on. */
+export function buildStagedCopyCommand(target: string, fileName: string): string {
+  const destination = `${target}:.t3-discode/uploads/${fileName}`;
+  return `t=$(mktemp) || exit 1; cat > "$t" && scp -q ${SSH_OPTIONS.join(" ")} "$t" ${shellQuote(destination)} && echo ok; r=$?; rm -f "$t"; exit $r`;
+}
+
+/** `scp` to a Windows machine that is a single hop away. */
+async function scpUpload(host: string, fileName: string, bytes: Uint8Array): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "t3-discode-"));
+  try {
+    const local = join(dir, fileName);
+    await writeFile(local, bytes, { mode: 0o600 });
+    await execFileAsync("scp", ["-q", ...SSH_OPTIONS, local, `${host}:.t3-discode/uploads/${fileName}`], {
+      timeout: 120_000,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Copies a file to a linked machine and returns its path there.
+ *
+ * Windows OpenSSH truncates or stalls on large stdin, so files for Windows are
+ * never piped into it: they travel by `scp`.
+ */
 export async function writeRemoteUpload(
   hops: readonly string[],
   fileName: string,
   bytes: Uint8Array,
 ): Promise<string> {
   const commands = buildUploadWriteCommands(fileName);
-  const input = Buffer.from(bytes).toString("base64");
-  try {
-    return await runSshWithInput(buildSshArgs(hops, commands.posix), input, 120_000);
-  } catch {
-    return runSshWithInput(buildSshArgs(hops, commands.windows), input, 120_000);
+  const isPosix = await runSshWithInput(buildSshArgs(hops, commands.probe), "").then(
+    () => true,
+    () => false,
+  );
+  if (isPosix) {
+    const input = Buffer.from(bytes).toString("base64");
+    return runSshWithInput(buildSshArgs(hops, commands.posix), input, 120_000);
   }
+
+  const path = await runSshWithInput(buildSshArgs(hops, commands.windows), "");
+  const target = hops.at(-1)!;
+  if (hops.length === 1) {
+    await scpUpload(target, fileName, bytes);
+  } else {
+    const command = buildStagedCopyCommand(target, fileName);
+    await runSshWithInput(buildSshArgs(hops.slice(0, -1), command), bytes, 120_000);
+  }
+  return path;
 }
 
 export async function readRemoteFile(hops: readonly string[], filePath: string): Promise<Buffer> {
