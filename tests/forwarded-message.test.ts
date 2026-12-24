@@ -6,7 +6,12 @@ import { describe, expect, it } from "vitest";
 import {
   buildLongReportAttachment,
   formatExternalUserMessageForDiscord,
+  hasPreviewBrowserActivity,
 } from "../src/discord/bridge.js";
+import {
+  buildCompletedTurnActionRow,
+  buildStopButtonRow,
+} from "../src/discord/new-thread-picker.js";
 import {
   extractDiscordMessagePayload,
   formatDiscordReplyContext,
@@ -245,5 +250,40 @@ describe("StateStore persisted button refs", () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Open Browser link button", () => {
+  it("detects preview_* tool calls and adds an Open Browser link button", () => {
+    expect(
+      hasPreviewBrowserActivity({
+        items: [{ position: 1, title: "read_file" }],
+      }),
+    ).toBe(false);
+    expect(
+      hasPreviewBrowserActivity({
+        items: [
+          {
+            position: 2,
+            type: "dynamic_tool",
+            title: null as unknown as string,
+            text: '{"toolName":"t3-code.preview_open","input":{"open":true,"url":"https://krisenigma.com/pro"}}',
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      hasPreviewBrowserActivity(
+        { items: [{ position: 2, title: "preview_open" }] },
+        2,
+      ),
+    ).toBe(false);
+
+    const url = "https://example.t3coderelay.com/threads/t1";
+    const completed = buildCompletedTurnActionRow("disc-1", url).toJSON();
+    expect(completed.components.some((c) => "url" in c && c.url === url)).toBe(true);
+
+    const live = buildStopButtonRow("disc-1", undefined, url).toJSON();
+    expect(live.components.some((c) => "url" in c && c.url === url)).toBe(true);
   });
 });

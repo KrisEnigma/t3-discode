@@ -702,7 +702,7 @@ export function buildHtmlArtifactFallbackMessage(params: {
   );
 }
 
-function buildT3WebThreadUrl(
+export function buildT3WebThreadUrl(
   t3WebUrl: string | undefined,
   t3ThreadId: string,
   environmentId?: string,

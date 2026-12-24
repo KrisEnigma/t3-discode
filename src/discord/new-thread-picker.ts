@@ -801,6 +801,7 @@ export interface InspectSubagentButtonSpec {
 export function buildStopButtonRow(
   discordThreadId: string,
   inspectSubagents?: InspectSubagentButtonSpec[],
+  browserUrl?: string,
 ): ActionRowBuilder<MessageActionRowComponentBuilder> {
   const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
@@ -810,7 +811,8 @@ export function buildStopButtonRow(
       .setStyle(ButtonStyle.Secondary),
   );
   const subCount = inspectSubagents?.length ?? 0;
-  if (subCount <= 3) {
+  const reservedSlots = 1 + (browserUrl ? 1 : 0);
+  if (subCount <= 5 - reservedSlots - 1) {
     row.addComponents(
       new ButtonBuilder()
         .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.threadQueue}${discordThreadId}`)
@@ -819,10 +821,19 @@ export function buildStopButtonRow(
         .setStyle(ButtonStyle.Secondary),
     );
   }
+  if (browserUrl) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setLabel("Open Browser")
+        .setEmoji("🌐")
+        .setStyle(ButtonStyle.Link)
+        .setURL(browserUrl),
+    );
+  }
   if (inspectSubagents && inspectSubagents.length > 0) {
     // Discord allows at most 5 buttons per ActionRow.
-    const maxSubs = subCount <= 3 ? 3 : 4;
-    for (const sub of inspectSubagents.slice(0, maxSubs)) {
+    const remainingSlots = Math.max(0, 5 - row.components.length);
+    for (const sub of inspectSubagents.slice(0, remainingSlots)) {
       row.addComponents(
         new ButtonBuilder()
           .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.inspectSubagent}${sub.ref}`)
@@ -836,8 +847,9 @@ export function buildStopButtonRow(
 
 export function buildCompletedTurnActionRow(
   discordThreadId: string,
+  browserUrl?: string,
 ): ActionRowBuilder<MessageActionRowComponentBuilder> {
-  return new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+  const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.threadDone}${discordThreadId}`)
       .setLabel("Done")
@@ -848,12 +860,17 @@ export function buildCompletedTurnActionRow(
       .setLabel("Model")
       .setEmoji("🤖")
       .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(`${PICKER_CUSTOM_ID_PREFIX.threadQueue}${discordThreadId}`)
-      .setLabel("Queue")
-      .setEmoji("📥")
-      .setStyle(ButtonStyle.Secondary),
   );
+  if (browserUrl) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setLabel("Open Browser")
+        .setEmoji("🌐")
+        .setStyle(ButtonStyle.Link)
+        .setURL(browserUrl),
+    );
+  }
+  return row;
 }
 
 export function buildUsageLimitActionRow(

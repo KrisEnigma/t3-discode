@@ -58,7 +58,7 @@ describe("OPS helpers, thread status prefixes, and mobile action rows", () => {
 
   it("builds mobile-friendly action buttons for completed and active turns", () => {
     const doneRow = buildCompletedTurnActionRow("12345");
-    expect(doneRow.components).toHaveLength(3);
+    expect(doneRow.components).toHaveLength(2);
 
     const stopRow = buildStopButtonRow("12345");
     expect(stopRow.components).toHaveLength(2); // Stop + Queue

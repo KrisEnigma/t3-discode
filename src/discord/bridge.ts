@@ -161,6 +161,7 @@ import {
 import {
   buildHtmlArtifactCaption,
   buildHtmlArtifactFallbackMessage,
+  buildT3WebThreadUrl,
   extractHtmlRenderSpec,
   isHtmlPreviewToolName,
   isHtmlRenderToolName,
@@ -250,6 +251,36 @@ interface ActiveTurnTracker {
   deliveredAssistantPositions: Set<number>;
   lastAssistantMessage?: Message;
   announceQueuedUserMessage?: boolean;
+  usedPreviewBrowser?: boolean;
+}
+
+const PREVIEW_BROWSER_TOOL_RE =
+  /(?:^|[\s."'/:_-])(?:mcp_t3-code_|t3-code\.)?preview_(?:open|navigate|act|snapshot|status|resize|evaluate|dialog|recording_start|recording_stop|set_appearance|wait_for)\b/i;
+
+export function hasPreviewBrowserActivity(
+  readRes: T3ThreadReadResult,
+  afterPosition = -1,
+): boolean {
+  const items = readRes.items ?? readRes.messages ?? [];
+  for (const item of items) {
+    if (typeof item.position === "number" && item.position <= afterPosition) continue;
+    const kind = String(item.type ?? item.kind ?? "").toLowerCase();
+    const fields = [
+      typeof item.title === "string" ? item.title : "",
+      typeof item.toolName === "string" ? item.toolName : "",
+      typeof item.name === "string" ? item.name : "",
+      typeof item.itemId === "string" ? item.itemId : "",
+      // Dynamic/MCP tools store `{"toolName":"t3-code.preview_open",...}` in `item.text`
+      (kind === "dynamic_tool" || kind === "tool_call" || kind === "mcp_tool_call") &&
+      typeof item.text === "string"
+        ? item.text.slice(0, 300)
+        : "",
+    ];
+    if (fields.some((f) => f && PREVIEW_BROWSER_TOOL_RE.test(f))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const MAX_ACTIVE_TRACK_MS = 30 * 60 * 1000; // 30 minutes safety cap
@@ -4216,6 +4247,9 @@ export class DiscordT3Bridge {
         }
 
         // Always append/update permanent thinking trace messages in chronological order
+        if (!tracker.usedPreviewBrowser && hasPreviewBrowserActivity(readRes, readAfter)) {
+          tracker.usedPreviewBrowser = true;
+        }
         await this.syncThinkingHistory(binding, threadChannel, tracker, readRes, undefined, readAfter);
         await this.syncSecretRequests(binding, threadChannel, readRes);
         const nextSafeCursor = Math.max(
@@ -4284,9 +4318,13 @@ export class DiscordT3Bridge {
           previewBody =
             buildBottomStatusPreview(readRes, readAfter) ?? "🟡 **Working…**";
         }
-        const previewHash = inspectButtons
-          ? `${previewBody}\n__sub:${inspectButtons.map((b) => `${b.ref}:${b.label}`).join(",")}`
-          : previewBody;
+        const browserUrl = tracker.usedPreviewBrowser
+          ? buildT3WebThreadUrl(this.config.t3WebUrl, binding.t3ThreadId, binding.environmentId)
+          : undefined;
+        const previewHash =
+          (inspectButtons
+            ? `${previewBody}\n__sub:${inspectButtons.map((b) => `${b.ref}:${b.label}`).join(",")}`
+            : previewBody) + (browserUrl ? "\n__browser:1" : "");
         if (tracker.lastPreviewHash !== previewHash || !tracker.statusMessage) {
           tracker.lastPreviewHash = previewHash;
           if (tracker.statusMessage) {
@@ -4295,7 +4333,7 @@ export class DiscordT3Bridge {
                 buildStatusContainerPayload({
                   previewBody,
                   isDelegating: pendingSubagents.length > 0 || previewBody.startsWith("🤖"),
-                  actionRow: buildStopButtonRow(binding.discordThreadId, inspectButtons),
+                  actionRow: buildStopButtonRow(binding.discordThreadId, inspectButtons, browserUrl),
                   includeFlags: false,
                 }) as never,
               )
@@ -4395,7 +4433,10 @@ export class DiscordT3Bridge {
       await tracker.userMessage.react(reactionEmoji).catch(() => undefined);
     }
 
-    const actionRow = buildCompletedTurnActionRow(binding.discordThreadId);
+    const browserUrl = tracker?.usedPreviewBrowser
+      ? buildT3WebThreadUrl(this.config.t3WebUrl, binding.t3ThreadId, binding.environmentId)
+      : undefined;
+    const actionRow = buildCompletedTurnActionRow(binding.discordThreadId, browserUrl);
     const hadPrecedingTraces = Boolean(
       tracker && (tracker.thinkingMessages.size > 0 || tracker.completedTraceKeys.size > 0),
     );
@@ -5092,15 +5133,22 @@ export class DiscordT3Bridge {
 
       const threadChannel = message.channel;
       await this.withThreadLock(binding.t3ThreadId, async () => {
+        let wasQueued = false;
         if (!answeredPendingQuestion && !sentViaNativeAttachments) {
           const sent = await this.sendUserMessage({
             threadId: binding.t3ThreadId,
             message: outgoing,
-            mode: "auto",
+            mode: this.hasOpenSecretCard(binding.t3ThreadId) ? "auto" : "queue",
             environmentId: binding.environmentId,
           });
-          if (sent?.status === "queued") {
+          wasQueued = sent?.status === "queued" || sent?.delivery === "queued";
+          if (wasQueued) {
             this.queuedFollowUpThreads.add(binding.t3ThreadId);
+            await message.reactions.cache
+              .get("⏳")
+              ?.users.remove(this.client.user?.id)
+              .catch(() => undefined);
+            await message.react("📥").catch(() => undefined);
             await message
               .reply({
                 ...this.queuedReply(binding, message.author.id, outgoingText || outgoing, sent.runId),
@@ -5114,8 +5162,10 @@ export class DiscordT3Bridge {
           }
         }
         await this.markThreadEngaged(binding);
-        const statusMsg = await this.createOrReplaceStatusMessage(binding, threadChannel);
-        this.startActiveTurnTracker(binding, threadChannel, message, statusMsg);
+        if (!wasQueued || !this.activeTurns.has(binding.t3ThreadId)) {
+          const statusMsg = await this.createOrReplaceStatusMessage(binding, threadChannel);
+          this.startActiveTurnTracker(binding, threadChannel, wasQueued ? undefined : message, statusMsg);
+        }
       });
     } catch (err) {
       await message.react("❌").catch(() => undefined);
@@ -7911,8 +7961,9 @@ export class DiscordT3Bridge {
           ]
         : [];
 
+    const webUrl = buildT3WebThreadUrl(this.config.t3WebUrl, t3ThreadId, binding?.environmentId);
     const lines = [
-      `**Thread:** ${meta.title ?? t3ThreadId}`,
+      `**Thread:** ${meta.title ?? t3ThreadId}${webUrl ? ` · [Open in T3 Code](<${webUrl}>)` : ""}`,
       `**ID:** \`${t3ThreadId}\``,
       `**Status:** ${formatStatusBadge(status)}`,
       ...(binding?.environmentId
