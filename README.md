@@ -2,9 +2,9 @@
 
 # T3 Discode
 
-**T3 Code, on Discord.**
+**Use T3 Code (`t3code`) on Discord.**
 
-A self-hosted Discord bot for driving [T3 Code](https://github.com/pingdotgg/t3code) from your phone or desktop. Each Discord thread maps to a real T3 Code thread, through T3 Code's Outside Agents MCP endpoint (`/mcp`).
+A self-hosted Discord bridge and bot for using [T3 Code (`t3code`)](https://github.com/pingdotgg/t3code) from Discord on your phone or desktop. Each Discord thread maps 1:1 to a real T3 Code thread through T3 Code's Outside Agents MCP endpoint (`/mcp`).
 
 > **Works for me.** This is a personal tool, built for one user running it on their own machine. It is shared as is, with no support, no stability promise and no commitment to answer issues or pull requests.
 
@@ -39,10 +39,10 @@ It needs Node.js 22.12 or newer. I run it on Linux; other systems are untested.
 - **Real T3 Code threads:** start threads with `/new`, `/ask` or a message in a bound channel, or attach existing ones. They stay visible in T3 Code.
 - **Model and effort pickers**, with Default/Plan mode and your last choice remembered.
 - **Several machines:** bind channels or whole categories to T3 Code environments linked to your server.
-- **Follow-ups:** reply in the thread, attach files, or `#mention` another mapped thread to give the agent its ID.
+- **Follow-ups:** reply in the thread (native Discord replies quote the message you replied to), forward Discord messages with attachments, attach files, or `#mention` another mapped thread to give the agent its ID.
 - **Voice notes:** transcribed with ElevenLabs Scribe v3 or a local Whisper, then used as the prompt.
-- **Live activity:** thinking, tool calls, a Stop button, and buttons for agent questions and queued messages.
-- **Media:** local images and HTML renders from the agent are uploaded to Discord.
+- **Live activity:** thinking, tool calls, a Stop button (or react `🛑` on any message), `/resume` after usage limits reset, and persistent buttons for agent questions and subagents.
+- **Media & long reports:** local images and HTML renders from the agent are uploaded to Discord, and long reports (>6,000 chars) arrive as a preview with the full `.md` file attached.
 - **OPS dashboard:** an optional channel with machine and thread status, plus an inbox for alerts.
 
 Permission approvals can only be granted in T3 Code, never from Discord.
