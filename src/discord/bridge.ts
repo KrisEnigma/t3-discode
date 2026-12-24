@@ -44,6 +44,7 @@ import {
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
   type AutocompleteInteraction,
+  type Attachment,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type ForumChannel,
@@ -75,6 +76,7 @@ import {
   formatDiscordTimestamp,
   parseResumeWhenInput,
 } from "./auto-resume.js";
+import { extractDiscordMessagePayload } from "./forwarded-message.js";
 import {
   KNOWN_BUILTIN_SLASH_COMMANDS,
   discoverCustomCommands,
@@ -845,6 +847,46 @@ export function formatQueuedConfirmationMessage(promptText: string, maxLen = 140
     .map((line) => `> ${line}`)
     .join("\n");
   return `📥 **Queued for next turn:**\n${quoted}`;
+}
+
+/**
+ * Formats an incoming T3 Code `user_message` item for mirroring into Discord.
+ * Returns `undefined` for messages originated by `t3-discode` itself over MCP,
+ * while surfacing both T3 Code UI messages (`creationSource !== "mcp"`) and
+ * thread-to-thread agent messages (`senderThreadId` / `createdBy === "agent"`).
+ */
+export function formatExternalUserMessageForDiscord(
+  item: Pick<T3ThreadMessageItem, "creationSource" | "createdBy" | "senderThreadId">,
+  fullText: string,
+  resolveDiscordThreadId?: (t3ThreadId: string) => string | undefined,
+): string | undefined {
+  const trimmed = fullText.trim();
+  if (!trimmed) return undefined;
+
+  const senderThreadId =
+    typeof item.senderThreadId === "string" && item.senderThreadId.trim()
+      ? item.senderThreadId.trim()
+      : undefined;
+  const createdBy = String(item.createdBy ?? "").toLowerCase();
+  const isAgentThreadMessage = Boolean(senderThreadId) || createdBy === "agent";
+
+  if (isAgentThreadMessage) {
+    const cleaned = stripT3McpUserWrapper(trimmed);
+    if (!cleaned) return undefined;
+    const senderDiscordId = senderThreadId ? resolveDiscordThreadId?.(senderThreadId) : undefined;
+    const header = senderDiscordId
+      ? `🔗 **Message from <#${senderDiscordId}>:**`
+      : "🔗 **Message from another T3 Code thread:**";
+    return `${header}\n\n${cleaned}`;
+  }
+
+  const source = String(item.creationSource ?? "").toLowerCase();
+  const fromMcp =
+    source === "mcp" ||
+    trimmed.startsWith("[T3 Code: this message came through T3 Code's tools");
+  if (fromMcp) return undefined;
+
+  return `💬 **You (from T3 Code):**\n> ${trimmed}`;
 }
 
 export function formatQueuedTurnStartBanner(promptText: string, maxLen = 800): string {
@@ -2090,19 +2132,20 @@ export class DiscordT3Bridge {
                   maxUserPos = item.position;
                 }
               } else if (isUser) {
-                const source = String(item.creationSource ?? "").toLowerCase();
                 const fullText = (
                   item.textTruncated
                     ? await this.t3.readFullItemText(binding.t3ThreadId, item, binding.environmentId)
                     : String(item.text ?? item.content ?? "")
                 ).trim();
-                const fromMcp =
-                  source === "mcp" ||
-                  fullText.startsWith("[T3 Code: this message came through T3 Code's tools");
-                if (!fromMcp && fullText) {
+                const mirrored = formatExternalUserMessageForDiscord(
+                  item,
+                  fullText,
+                  (t3Id) => this.store.getThreadByT3Id(t3Id)?.discordThreadId,
+                );
+                if (mirrored) {
                   const firstSent = await this.sendChunked(
                     threadChannel,
-                    `💬 **You (from T3 Code):**\n> ${fullText}`,
+                    mirrored,
                     undefined,
                     { suppressNotifications: true },
                   );
@@ -4597,14 +4640,15 @@ export class DiscordT3Bridge {
     return savedPaths;
   }
 
-  private async prepareVoiceAttachments(message: Message): Promise<PreparedVoiceAttachments> {
+  private async prepareVoiceAttachments(
+    message: Message,
+    attachments: Attachment[] = Array.from(message.attachments.values()),
+    isVoiceMessage = message.flags.has(MessageFlags.IsVoiceMessage),
+  ): Promise<PreparedVoiceAttachments> {
     const empty: PreparedVoiceAttachments = { transcripts: [], voiceAttachmentIds: new Set() };
-    if (message.attachments.size === 0 || !this.voiceTranscriber.enabled) return empty;
+    if (attachments.length === 0 || !this.voiceTranscriber.enabled) return empty;
 
-    const candidates = selectVoiceAttachments(
-      Array.from(message.attachments.values()),
-      message.flags.has(MessageFlags.IsVoiceMessage),
-    );
+    const candidates = selectVoiceAttachments(attachments, isVoiceMessage);
     if (candidates.length === 0) return empty;
 
     const transcripts: VoiceTranscriptEntry[] = [];
@@ -4669,18 +4713,24 @@ export class DiscordT3Bridge {
       }
     }
 
-    const content = message.content.trim();
-    const hasAttachments = message.attachments.size > 0;
-    if (!content && !hasAttachments) return;
+    const payload = extractDiscordMessagePayload(message);
+    const combinedContent = [payload.directContent, payload.forwardedText]
+      .filter(Boolean)
+      .join("\n\n");
+    const attachmentList = payload.attachments;
+    if (!combinedContent && attachmentList.length === 0) return;
 
     try {
-      const attachmentList = hasAttachments ? Array.from(message.attachments.values()) : [];
-      const voiceResult = await this.prepareVoiceAttachments(message);
+      const voiceResult = await this.prepareVoiceAttachments(
+        message,
+        attachmentList,
+        payload.isVoiceMessage,
+      );
       const forwardedAttachments = attachmentList.filter(
         (att) => !voiceResult.voiceAttachmentIds.has(att.id),
       );
-      const expandedText = content
-        ? expandDiscordThreadMentions(content, (id) => this.store.getThreadByDiscordId(id))
+      const expandedText = combinedContent
+        ? expandDiscordThreadMentions(combinedContent, (id) => this.store.getThreadByDiscordId(id))
         : "";
       const voiceBlock = formatVoiceTranscriptForAgent(
         voiceResult.transcripts.map((entry) => entry.text),
@@ -4789,19 +4839,22 @@ export class DiscordT3Bridge {
       return;
     }
 
-    const content = message.content.trim();
-    const hasAttachments = message.attachments.size > 0;
-    if (!content && !hasAttachments) return;
+    const payload = extractDiscordMessagePayload(message);
+    const combinedContent = [payload.directContent, payload.forwardedText]
+      .filter(Boolean)
+      .join("\n\n");
+    const attachmentList = payload.attachments;
+    if (!combinedContent && attachmentList.length === 0) return;
 
     try {
       await message.react("⏳").catch(() => undefined);
-      const rawExpanded = content
-        ? expandDiscordThreadMentions(content, (id) => this.store.getThreadByDiscordId(id))
+      const rawExpanded = combinedContent
+        ? expandDiscordThreadMentions(combinedContent, (id) => this.store.getThreadByDiscordId(id))
         : "";
       const localWorkspaceRoot = !binding.environmentId
         ? await this.resolveLocalWorkspaceRoot(message.channel, binding)
         : undefined;
-      const resolvedCmd = rawExpanded
+      const resolvedCmd = payload.directContent
         ? resolveSlashCommandShorthand(rawExpanded, localWorkspaceRoot)
         : undefined;
       if (resolvedCmd) {
@@ -4809,8 +4862,11 @@ export class DiscordT3Bridge {
       }
       const expandedContent = resolvedCmd ? resolvedCmd.prompt : rawExpanded;
 
-      const attachmentList = hasAttachments ? Array.from(message.attachments.values()) : [];
-      const voiceResult = await this.prepareVoiceAttachments(message);
+      const voiceResult = await this.prepareVoiceAttachments(
+        message,
+        attachmentList,
+        payload.isVoiceMessage,
+      );
       const voiceBlock = formatVoiceTranscriptForAgent(
         voiceResult.transcripts.map((entry) => entry.text),
       );

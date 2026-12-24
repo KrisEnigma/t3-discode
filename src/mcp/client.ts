@@ -120,6 +120,9 @@ export interface T3ThreadMessageItem {
   role?: string;
   kind?: string;
   type?: string;
+  createdBy?: string | null;
+  creationSource?: string | null;
+  senderThreadId?: string | null;
   text?: string;
   content?: string;
   textTruncated?: boolean;
