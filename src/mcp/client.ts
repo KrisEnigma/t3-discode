@@ -1156,6 +1156,7 @@ export class T3McpClient {
     threadId: string;
     action: "list" | "read" | "cancel" | "promote_to_steer";
     queuedRunId?: string;
+    targetRunId?: string;
     environmentId?: string;
   }): Promise<{
     items?: Array<{
@@ -1194,6 +1195,7 @@ export class T3McpClient {
       action: params.action,
       threadId: params.threadId,
       ...(params.queuedRunId ? { queuedRunId: params.queuedRunId } : {}),
+      ...(params.targetRunId ? { targetRunId: params.targetRunId } : {}),
       ...(params.environmentId ? { environmentId: params.environmentId } : {}),
     });
   }

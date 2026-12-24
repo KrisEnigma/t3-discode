@@ -6178,10 +6178,28 @@ export class DiscordT3Bridge {
       this.queueActionDrafts.delete(draftId);
       await interaction.deferUpdate();
       try {
+        const readRes = await this.t3
+          .readThread({
+            threadId: draft.t3ThreadId,
+            view: "messages",
+            limit: 1,
+            environmentId: draft.environmentId,
+          })
+          .catch(() => undefined);
+        const targetRunId =
+          readRes?.thread?.activeRunId ?? latestThreadRun(readRes ?? {})?.runId;
+        if (!targetRunId) {
+          await interaction.editReply({
+            content: "ℹ️ No active turn to steer right now — the queued message may already be starting.",
+            components: [],
+          });
+          return;
+        }
         await this.t3.manageQueue({
           threadId: draft.t3ThreadId,
           action: "promote_to_steer",
           queuedRunId: draft.queuedRunId,
+          targetRunId,
           environmentId: draft.environmentId,
         });
         const binding = this.store.getThreadByDiscordId(draft.discordThreadId);
