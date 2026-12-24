@@ -114,29 +114,11 @@ function parseEnv<T extends z.ZodType>(schema: T, env: NodeJS.ProcessEnv): z.out
   throw new Error(`Invalid settings, check your .env file:\n${lines.join("\n")}`);
 }
 
-function deriveT3WebUrl(explicitWebUrl: string | undefined, mcpUrl: string): string | undefined {
-  if (explicitWebUrl) return explicitWebUrl.replace(/\/+$/, "");
-  try {
-    const parsed = new URL(mcpUrl);
-    if (
-      parsed.protocol === "https:" &&
-      parsed.hostname !== "localhost" &&
-      parsed.hostname !== "127.0.0.1" &&
-      parsed.hostname !== "::1"
-    ) {
-      return parsed.origin;
-    }
-  } catch {
-    // Ignore invalid URL
-  }
-  return undefined;
-}
-
 export function loadMcpConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
   const parsed = parseEnv(BaseEnvSchema, env);
   return {
     t3McpUrl: parsed.T3_MCP_URL,
-    t3WebUrl: deriveT3WebUrl(parsed.T3_WEB_URL, parsed.T3_MCP_URL),
+    t3WebUrl: parsed.T3_WEB_URL?.replace(/\/+$/, ""),
     t3UserdataDir: parsed.T3_USERDATA_DIR ? path.resolve(parsed.T3_USERDATA_DIR) : undefined,
     chromePath: parsed.CHROME_PATH,
     oauthScopes: parsed.T3_OAUTH_SCOPES,
@@ -158,7 +140,7 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     discordGuildId: parsed.DISCORD_GUILD_ID,
     allowedUserIds: new Set(parsed.DISCORD_ALLOWED_USER_IDS),
     t3McpUrl: parsed.T3_MCP_URL,
-    t3WebUrl: deriveT3WebUrl(parsed.T3_WEB_URL, parsed.T3_MCP_URL),
+    t3WebUrl: parsed.T3_WEB_URL?.replace(/\/+$/, ""),
     t3UserdataDir: parsed.T3_USERDATA_DIR ? path.resolve(parsed.T3_USERDATA_DIR) : undefined,
     chromePath: parsed.CHROME_PATH,
     oauthScopes: parsed.T3_OAUTH_SCOPES,
