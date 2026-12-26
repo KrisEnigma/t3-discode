@@ -13,6 +13,7 @@ import {
   type SecretRequest,
   type SecretRequestState,
 } from "./secret-request.js";
+import { extractSentToUser } from "./send-to-user.js";
 import { buildHelpText } from "./help.js";
 import {
   UPDATE_CONFIRMATION,
@@ -1191,6 +1192,18 @@ export function extractTraceItems(
       kind === "mcp_tool_call"
     ) {
       flushSubagents(true);
+      const sentToUser = extractSentToUser(item);
+      if (sentToUser?.text) {
+        flushGroup(true);
+        results.push({
+          key,
+          cacheKey: `sent-to-user:${sentToUser.text}`,
+          chunks: chunkMarkdownForDiscord(formatLinksForDiscord(sentToUser.text)),
+          renderStyle: "plain",
+          completed: true,
+        });
+        continue;
+      }
       const isCommand = kind === "command_execution";
       const isFileChange = kind === "file_change";
       const isSearch = kind === "file_search" || kind === "web_search";
@@ -2163,7 +2176,8 @@ export class DiscordT3Bridge {
 
             // If background sync sees new assistant replies (e.g. a fast background-notification run
             // that completed between polls), check activity for `notification` dividers like
-            // "Background activity updated" so they appear in Discord just like in T3 Code.
+            // "Background activity updated" and `send_to_user` messages, so they appear in
+            // Discord just like in T3 Code.
             let syncItems = rawItems;
             const hasNewAssistant = rawItems.some((i) => {
               const r = String(i.role ?? i.kind ?? i.type ?? "").toLowerCase();
@@ -2178,15 +2192,39 @@ export class DiscordT3Bridge {
                 maxCharsPerItem: 500,
                 environmentId: binding.environmentId,
               }).catch(() => undefined);
-              const notifications = (activityRes?.items ?? []).filter(
-                (i) =>
-                  String(i.type ?? i.kind ?? "").toLowerCase() === "notification" &&
-                  typeof i.position === "number" &&
-                  i.position > binding.lastReadPosition &&
-                  !rawItems.some((r) => r.position === i.position),
-              );
-              if (notifications.length > 0) {
-                syncItems = [...rawItems, ...notifications].sort(
+              const extraItems: T3ThreadMessageItem[] = [];
+              for (const i of activityRes?.items ?? []) {
+                if (
+                  typeof i.position !== "number" ||
+                  i.position <= binding.lastReadPosition ||
+                  rawItems.some((r) => r.position === i.position)
+                ) {
+                  continue;
+                }
+                if (String(i.type ?? i.kind ?? "").toLowerCase() === "notification") {
+                  extraItems.push(i);
+                  continue;
+                }
+                let sent = extractSentToUser(i);
+                if (sent?.cut) {
+                  const text = await this.t3
+                    .readFullItemText(binding.t3ThreadId, i, binding.environmentId, {
+                      view: "activity",
+                    })
+                    .catch(() => undefined);
+                  if (text) sent = extractSentToUser({ ...i, text, textTruncated: false }) ?? sent;
+                }
+                if (sent?.text) {
+                  extraItems.push({
+                    ...i,
+                    type: "assistant_message",
+                    text: sent.text,
+                    textTruncated: false,
+                  });
+                }
+              }
+              if (extraItems.length > 0) {
+                syncItems = [...rawItems, ...extraItems].sort(
                   (a, b) => (a.position ?? 0) - (b.position ?? 0),
                 );
               }
@@ -3745,7 +3783,7 @@ export class DiscordT3Bridge {
     return tracker;
   }
 
-  private async hydrateTruncatedImageItems(
+  private async hydrateTruncatedItems(
     binding: ThreadBinding,
     tracker: ActiveTurnTracker,
     readRes: T3ThreadReadResult,
@@ -3768,7 +3806,11 @@ export class DiscordT3Bridge {
           mutated = true;
           return { ...item, text: cached, textTruncated: false };
         }
-        if (!looksLikeTruncatedImageTrace(item) && !looksLikeTruncatedHtmlRenderTrace(item)) {
+        if (
+          !looksLikeTruncatedImageTrace(item) &&
+          !looksLikeTruncatedHtmlRenderTrace(item) &&
+          !extractSentToUser(item)?.cut
+        ) {
           return item;
         }
         try {
@@ -3788,7 +3830,7 @@ export class DiscordT3Bridge {
           mutated = true;
           return { ...item, text: fullText, textTruncated: false };
         } catch (err) {
-          this.logger.debug("Failed to hydrate truncated image trace item", {
+          this.logger.debug("Failed to hydrate truncated trace item", {
             t3ThreadId: binding.t3ThreadId,
             itemId: key,
             error: err instanceof Error ? err.message : String(err),
@@ -3911,7 +3953,7 @@ export class DiscordT3Bridge {
     maxPosition?: number,
     afterPosition?: number,
   ): Promise<boolean> {
-    const hydratedReadRes = await this.hydrateTruncatedImageItems(binding, tracker, readRes);
+    const hydratedReadRes = await this.hydrateTruncatedItems(binding, tracker, readRes);
     if (
       tracker.announceQueuedUserMessage &&
       (readRes.items ?? readRes.messages ?? []).some(
