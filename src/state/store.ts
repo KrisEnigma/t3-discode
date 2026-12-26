@@ -113,6 +113,8 @@ export interface PersistedState {
   scheduledResumes?: Record<string, ScheduledResume>; // keyed by discordThreadId
   subagentInspectRefs?: Record<string, PersistedSubagentInspectRef>;
   pendingQuestionDrafts?: Record<string, PersistedPendingQuestionDraft>;
+  /** Newest Discord message the bot took in; later ones were sent while it was offline. */
+  lastDiscordMessageId?: string;
 }
 
 const EMPTY_STATE: PersistedState = {
@@ -148,6 +150,9 @@ export class StateStore implements EventCursorStore {
         scheduledResumes: parsed.scheduledResumes ?? {},
         subagentInspectRefs: parsed.subagentInspectRefs ?? {},
         pendingQuestionDrafts: parsed.pendingQuestionDrafts ?? {},
+        ...(parsed.lastDiscordMessageId
+          ? { lastDiscordMessageId: parsed.lastDiscordMessageId }
+          : {}),
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
@@ -167,6 +172,17 @@ export class StateStore implements EventCursorStore {
       await fs.rename(tmp, this.filePath);
     });
     return this.writeChain;
+  }
+
+  getLastDiscordMessageId(): string | undefined {
+    return this.state.lastDiscordMessageId;
+  }
+
+  /** Only moves forward, since messages from different channels can arrive out of order. */
+  async advanceLastDiscordMessageId(id: string): Promise<void> {
+    if (BigInt(id) <= BigInt(this.state.lastDiscordMessageId ?? 0)) return;
+    this.state.lastDiscordMessageId = id;
+    await this.persist();
   }
 
   getThreadByDiscordId(discordThreadId: string): ThreadBinding | undefined {

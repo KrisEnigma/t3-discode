@@ -43,6 +43,7 @@ import {
   MessageFlags,
   MessageType,
   Partials,
+  SnowflakeUtil,
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
   type AutocompleteInteraction,
@@ -285,6 +286,7 @@ export function hasPreviewBrowserActivity(
 }
 
 const MAX_ACTIVE_TRACK_MS = 30 * 60 * 1000; // 30 minutes safety cap
+const MAX_CATCH_UP_AGE_MS = 24 * 60 * 60 * 1000; // Older messages are likely out of date
 const LONG_RUN_ICON_DELAY_MS = 20_000; // Preserve Discord's 2-renames-per-10m budget on short turns
 const TITLE_WAIT_TIMEOUT_MS = 10_000;
 const TITLE_WAIT_POLL_MS = 500;
@@ -1873,6 +1875,8 @@ export class DiscordT3Bridge {
   private readonly liveStatusMessages = new Map<string, Message>(); // keyed by discordThreadId
   private readonly threadRenamer: CoalescedThreadRenamer;
   private readonly startedAtMs = Date.now();
+  private messageCatchUp: Promise<void> = Promise.resolve();
+  private readonly takenMessageIds = new Set<string>();
   private readonly attemptedAutoAttachIds = new Set<string>();
   private activeLaunches = 0;
   private discoveryChain: Promise<void> = Promise.resolve();
@@ -1972,9 +1976,15 @@ export class DiscordT3Bridge {
         guildId: this.config.discordGuildId,
         allowedUsers: this.config.allowedUserIds.size,
       });
+      this.startMessageCatchUp();
       void this.stripStatusIconsFromActiveThreads();
       void this.reconcileDiscordThreadNames();
       void this.refreshOpsDashboard(true);
+    });
+
+    // A new session after a dropped connection: unlike a resume, Discord does not replay the gap.
+    this.client.on(Events.ShardReady, () => {
+      if (this.client.isReady()) this.startMessageCatchUp();
     });
 
     this.client.on(Events.InteractionCreate, (interaction) => {
@@ -1992,7 +2002,7 @@ export class DiscordT3Bridge {
     });
 
     this.client.on(Events.MessageCreate, (message) => {
-      void this.handleMessageCreate(message);
+      void this.receiveLiveMessage(message);
     });
 
     this.client.on(Events.MessageReactionAdd, (reaction, user) => {
@@ -5033,6 +5043,93 @@ export class DiscordT3Bridge {
     } catch (err) {
       this.logger.debug("Failed to handle 🛑 reaction stop", {
         error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private startMessageCatchUp(): void {
+    this.messageCatchUp = this.messageCatchUp
+      .then(() => this.catchUpMissedMessages())
+      .catch((err) => {
+        this.logger.warn("Could not check for messages sent while offline", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
+
+  /** Live messages wait for the missed ones, so each thread gets them in the order they were sent. */
+  private async receiveLiveMessage(message: Message): Promise<void> {
+    if (message.author.bot) return;
+    await this.messageCatchUp;
+    await this.takeMessage(message);
+  }
+
+  private async takeMessage(message: Message): Promise<void> {
+    if (!checkDiscordAccess(this.config, message.guildId, message.author.id).allowed) return;
+    if (this.takenMessageIds.has(message.id)) return;
+    this.takenMessageIds.add(message.id);
+    // Recorded before handling: after a crash, losing a message beats acting on it twice.
+    await this.store.advanceLastDiscordMessageId(message.id);
+    await this.handleMessageCreate(message);
+  }
+
+  /** Handles messages the user sent while the bot was offline, oldest first. */
+  private async catchUpMissedMessages(): Promise<void> {
+    const cursor = this.store.getLastDiscordMessageId();
+    if (!cursor) {
+      await this.store.advanceLastDiscordMessageId(
+        SnowflakeUtil.generate({ timestamp: Date.now() }).toString(),
+      );
+      return;
+    }
+    const oldest = SnowflakeUtil.generate({ timestamp: Date.now() - MAX_CATCH_UP_AGE_MS });
+    const after = BigInt(cursor) > oldest ? cursor : oldest.toString();
+
+    const guild = await this.client.guilds.fetch(this.config.discordGuildId);
+    const channels = await guild.channels.fetch();
+    const { threads } = await guild.channels.fetchActiveThreads();
+    const candidates = [
+      ...[...channels.values()].filter((c) => c?.type === ChannelType.GuildText),
+      ...threads.values(),
+    ] as Array<TextChannel | ThreadChannel>;
+
+    const missed: Message[] = [];
+    for (const channel of candidates) {
+      if (!channel.lastMessageId || BigInt(channel.lastMessageId) <= BigInt(after)) continue;
+      try {
+        let from = after;
+        for (;;) {
+          const page = [...(await channel.messages.fetch({ after: from, limit: 100 })).values()];
+          missed.push(...page);
+          if (page.length < 100) break;
+          from = page.reduce((max, m) => (BigInt(m.id) > BigInt(max) ? m.id : max), from);
+        }
+      } catch (err) {
+        this.logger.warn("Could not read messages sent while offline", {
+          discordChannelId: channel.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    const pending = missed
+      .filter(
+        (m) =>
+          !m.author.bot &&
+          checkDiscordAccess(this.config, m.guildId, m.author.id).allowed &&
+          !this.takenMessageIds.has(m.id) &&
+          // The bot reacts to every message it passes on
+          !m.reactions.cache.some((reaction) => reaction.me),
+      )
+      .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+    if (pending.length === 0) return;
+    this.logger.info("Handling messages sent while offline", { count: pending.length });
+    for (const message of pending) {
+      await this.takeMessage(message).catch((err) => {
+        this.logger.warn("Could not handle a message sent while offline", {
+          messageId: message.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
     }
   }
